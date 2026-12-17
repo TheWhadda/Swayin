@@ -13,10 +13,13 @@ app.on('browser-window-created', (_, win) => {
         const visible = selector => !!get(selector)?.getClientRects().length;
         const rowVisible = selector => !!get(selector).closest(".setting-item").getClientRects().length;
         const mode = get('#settings-advanced-mode');
+        const aboutLast = () => get('#settings-nav').lastElementChild.dataset.cat === 'about';
         const plugins = '#settings-nav [data-cat="plugins"]';
         const timeout = '#slider-stream-timeout';
         if (${reloaded}) {
           openSettingsModal();
+          if (!aboutLast()) return 'About must be last in advanced mode';
+          if (await window.electronAPI.getUpdateChannel() !== 'beta') return 'channel lost';
           if (!mode.checked) return 'advanced mode was not restored';
           if (!rowVisible(timeout)) return 'stream timeout hidden after reload in ' + localStorage.getItem('swayin_settings_cat');
           if (get('#slider-crossfade').value !== '5') return 'crossfade not restored: ' + get('#slider-crossfade').value;
@@ -31,6 +34,13 @@ app.on('browser-window-created', (_, win) => {
         openSettingsModal();
         if (visible(plugins) || !visible('#setting-ui-lang-row')) return 'advanced category exposed by default';
         if (!visible('#settings-advanced-mode') || mode.checked) return 'mode switch missing';
+        if (!aboutLast()) return 'About must be last in basic mode';
+        showSettingsCategory('about');
+        const beta = get('#update-channel input[value=beta]');
+        if (!visible('#update-channel') || !get('#update-channel input[value=main]').checked) return 'missing main channel';
+        beta.click();
+        for (let i=0; i<50 && (beta.disabled || !beta.checked); i++) await new Promise(r=>setTimeout(r,20));
+        if (await window.electronAPI.getUpdateChannel() !== 'beta') return 'beta not saved';
         const account = get('#settings-nav-account').getBoundingClientRect();
         if (account.bottom > get('#view-settings .settings-view').getBoundingClientRect().bottom + 1) return 'profile clipped';
         get('#settings-nav [data-cat="tracks"]').click();

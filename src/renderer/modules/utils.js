@@ -1877,6 +1877,28 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     }
 
     const btn = $('btn-check-updates');
+    const channelRow = $('update-channel');
+    if (channelRow && api?.getUpdateChannel) {
+      const options = channelRow.querySelectorAll('input');
+      const status = channelRow.querySelector('[role=status]');
+      api.getUpdateChannel().then(current => {
+        const select = () => options.forEach(input => { input.checked = input.value === current; });
+        select();
+        channelRow.hidden = false;
+        channelRow.addEventListener('change', async event => {
+          options.forEach(input => { input.disabled = true; });
+          try {
+            current = await api.setUpdateChannel(event.target.value);
+            status.textContent = '';
+          } catch {
+            select();
+            status.textContent = t('Could not change channel. Try again later.');
+          } finally {
+            options.forEach(input => { input.disabled = false; });
+          }
+        });
+      }).catch(() => {}); // Other platforms have no Windows update channels.
+    }
     const originalBtnHtml = btn ? btn.innerHTML : 'Check for updates';
     let manualUpdateCheck = false;
     let checkTimeoutId = null;

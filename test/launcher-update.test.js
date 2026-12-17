@@ -21,7 +21,7 @@ function setup(t, intercept, name = 'swayin-1.2.3-win-x64.exe') {
     executeJavaScript:async code=>vm.runInNewContext(code,{window:{
       confirmPlayerUpdate(version) {
         events.push('ask');
-        assert.equal(version,'1.2.3');
+        assert.equal(version,win.expected || '1.2.3');
         return win.confirmInstall;
       }
     }})
@@ -57,7 +57,7 @@ function setup(t, intercept, name = 'swayin-1.2.3-win-x64.exe') {
     require:id=>({'../../package.json':{version:'1.0.0'},electron:{app,ipcMain},child_process:{spawn}}[id]||local(id))
   });
   module.exports.initUpdater(()=>win);
-  return {app,root,events,asset,release,win,hash,manual:()=>handlers['update-check'](),auto:()=>timers[0]()};
+  return {handlers,app,root,events,asset,release,win,hash,manual:()=>handlers['update-check'](),auto:()=>timers[0]()};
 }
 
 test('Windows prepares the package before asking, Later keeps playback and reuses the download',async t=>{
@@ -183,4 +183,42 @@ test('truncated manifest JSON falls back without accepting incomplete metadata',
   const f=webFallback(t,()=>new Response('{"tag_name":'));
   assert.equal(await f.auto(),'later');
   assert.deepEqual(f.events,['download','ask']);
+});
+
+test('beta persists, uses only published beta assets and allows return to main',async t=>{
+  const bytes=Buffer.from('beta installer fixture');
+  const digest='sha256:'+crypto.createHash('sha256').update(bytes).digest('hex');
+  const version='1.3.0-beta.12';
+  const name='swayin-'+version+'-win-x64.exe';
+  const f=setup(t,async (url,opts,original)=>{
+    if(url==='https://api.github.com/repos/TheWhadda/Swayin/releases?per_page=100') {
+      const beta={tag_name:'v'+version,prerelease:true,draft:false,assets:[{name,digest,size:bytes.length}]};
+      return Response.json([f.release,{...beta,draft:true,tag_name:'v1.4.0-beta.1'},beta]);
+    }
+    if(url===releases+'/download/v'+version+'/'+name) {
+      f.events.push('beta');
+      return new Response(bytes);
+    }
+    return original();
+  });
+  const get=f.handlers['get-update-channel'];
+  const set=value=>f.handlers['set-update-channel'](null,value);
+  assert.equal(get(),'main');
+  assert.throws(()=>set('dev'));
+  set('beta');
+  assert.equal(get(),'beta');
+  f.win.expected=version;
+  const check=f.auto();
+  assert.throws(()=>set('main'));
+  assert.equal(await check,'later');
+  assert.deepEqual(f.events,['beta','ask']);
+  const pending=path.join(f.root,'Swayin','Updates','pending.exe');
+  assert.deepEqual(fs.readFileSync(pending),bytes);
+  f.app.getVersion=()=>version;
+  assert.equal((await f.manual()).status,'current');
+  set('main');
+  f.win.expected='1.2.3';
+  assert.equal((await f.manual()).status,'later');
+  assert.deepEqual(f.events,['beta','ask','download','ask']);
+  assert.equal(crypto.createHash('sha256').update(fs.readFileSync(pending)).digest('hex'),f.hash);
 });

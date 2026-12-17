@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +27,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Version the dev build
+        if: github.ref == 'refs/heads/dev'
+        shell: pwsh
+        run: |
+          $base = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          npm version "$base-beta.$env:GITHUB_RUN_NUMBER" --no-git-tag-version --ignore-scripts
       - run: npm run dist -- --win nsis --x64 --publish never
       - run: node scripts/verify-windows-package.cjs
       - run: node scripts/write-latest.cjs dist
@@ -46,7 +52,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: installer
-      - name: Publish stable Windows build
+      - name: Publish Windows build
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TITLE: ${{ inputs.release_title }}
@@ -54,7 +60,14 @@ jobs:
         run: |
           set -euo pipefail
           files=(swayin-*-win-x64.exe)
-          [[ ${#files[@]} == 1 && ${files[0]} =~ ^swayin-([0-9]+\.[0-9]+\.[0-9]+)-win-x64\.exe$ ]]
+          [[ ${#files[@]} == 1 && ${files[0]} =~ ^swayin-([0-9]+\.[0-9]+\.[0-9]+(-beta\.[1-9][0-9]*)?)-win-x64\.exe$ ]]
           version="${BASH_REMATCH[1]}"
           tag="v$version"
-          gh release create "$tag" "${files[0]}" latest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES"
+          flags=()
+          if [[ "$GITHUB_REF" == refs/heads/dev ]]; then
+            [[ "$version" == *-beta."$GITHUB_RUN_NUMBER" ]]
+            flags=(--prerelease --latest=false)
+          else
+            [[ "$GITHUB_REF" == refs/heads/main && "$version" != *-* ]]
+          fi
+          gh release create "$tag" "${files[0]}" latest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES" "${flags[@]}"
