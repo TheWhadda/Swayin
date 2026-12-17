@@ -31791,16 +31791,22 @@ html body .favorites-heart-cover svg path {
 }
 
 #update-channel[hidden], #update-channel [role="status"]:empty { display: none !important; }
-#update-channel .setting-item-top,
-#update-channel .channel-actions {
+#update-channel .setting-item-top {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 16px;
 }
+#update-channel .channel-description,
+#update-channel .channel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#update-channel .channel-actions {
+  align-items: center;
+}
 #btn-reinstall-channel {
-  position: relative;
-  inset-block-start: 5px;
   min-height: 36px;
   height: auto;
   white-space: normal;
