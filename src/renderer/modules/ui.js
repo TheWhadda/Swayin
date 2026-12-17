@@ -11033,7 +11033,7 @@ function bindCoverHoldZoom(wrapEl) {
       return;
     }
 
-    const favCount = (state.favorites || []).length;
+    const favCount = favoriteGroups(state.favorites || []).size;
     const rawHist = Array.isArray(state.history) ? state.history : [];
     const seenTracks = new Set();
     const recentTracks = [];

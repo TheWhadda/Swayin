@@ -39,6 +39,7 @@ test('sidebar Favorites Play starts the sorted collection without opening the vi
   });
 
   for (const [start, end] of [
+    ['  function hasManualRecording', '  function isSameFavoriteTrack'],
     ['  function playFavorites()', '  var btnShuffleFavorites ='],
     ["      const likedRow = document.createElement('div');", '      frag.appendChild(likedRow);']
   ]) {

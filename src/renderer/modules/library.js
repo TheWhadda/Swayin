@@ -698,10 +698,14 @@ window.HomeCache = HomeCache;
     return getTrackCanonicalId(a) === getTrackCanonicalId(b);
   }
 
+  function normalizeFavoriteText(value) {
+    return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
   function getNormalizedFavTrackKey(track) {
     if (!track) return '';
-    const title = String(track.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    const artist = String(track.artist || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const title = normalizeFavoriteText(track.title);
+    const artist = normalizeFavoriteText(track.artist);
     if (!title || !artist) return '';
     return `${title}::${artist}`;
   }
@@ -794,13 +798,33 @@ window.HomeCache = HomeCache;
     return {unique, duplicates};
   }
 
+  function favoriteRecordingKey(track) {
+    const seconds = Math.round(Number(track.duration));
+    if (!Number.isFinite(seconds) || seconds <= 0 || hasManualRecording(track)) return '';
+    const title = normalizeFavoriteText(track.title);
+    const artist = normalizeFavoriteText(track.artist);
+    if (!title || !artist || artist === 'unknown artist') return '';
+    // Keep version labels intact. The catalogue also uses Husky for Хаски.
+    const latin = artist.replace(/[а-яёіїєґ]/g, c => CYR[c]);
+    if (!latin) return '';
+    return JSON.stringify([title, latin === 'husky' ? 'haski' : latin, seconds]);
+  }
+
+  function favoriteGroups(tracks) {
+    const groups = new Map();
+    for (const sources of Map.groupBy(tracks, track => favoriteRecordingKey(track) || track).values()) {
+      groups.set(sources[0], sources);
+    }
+    return groups;
+  }
+
   function isSameFavoriteTrack(a, b) {
     if (!a || !b) return false;
     if (isSameTrack(a, b)) return true;
     if (a.id && b.id && String(a.id) === String(b.id)) return true;
-    const ka = getNormalizedFavTrackKey(a);
-    const kb = getNormalizedFavTrackKey(b);
-    return Boolean(ka && kb && ka === kb);
+    if (a.title !== b.title && normalizeFavoriteText(a.title) !== normalizeFavoriteText(b.title)) return false;
+    const key = favoriteRecordingKey(a);
+    return Boolean(key && key === favoriteRecordingKey(b));
   }
 
   function getTrackTrims() { return safeJson('swayin_track_trims', {}); }
@@ -1598,13 +1622,6 @@ window.HomeCache = HomeCache;
 
   function animateRemoveFavoriteTrackRow(track, sourceRow = null) {
     if (!el.favoritesTracksList) return;
-    if (Array.isArray(el.favoritesTracksList._virtualTracks) && el.favoritesTracksList._virtualTracks.length > 60) {
-      const mainEl = el.mainContent || document.getElementById('main-content') || document.querySelector('.main-content');
-      const savedTop = mainEl ? mainEl.scrollTop : 0;
-      renderFavoritesView();
-      if (mainEl) mainEl.scrollTop = savedTop;
-      return;
-    }
     let targetRow = (sourceRow && sourceRow.isConnected && sourceRow.classList && sourceRow.classList.contains('track-row') && el.favoritesTracksList.contains(sourceRow)) ? sourceRow : null;
     if (!targetRow || !targetRow.isConnected) {
       const canId = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '') || track.id;
@@ -1615,18 +1632,10 @@ window.HomeCache = HomeCache;
       });
     }
 
-    const query = el.favoritesSearchInput ? el.favoritesSearchInput.value.trim().toLowerCase() : '';
-    const userNick = localStorage.getItem('swayin_user_nickname') || 'User';
-    const totalSec = (state.favorites || []).reduce((acc, t) => acc + (t.duration || 0), 0);
-    const totalMin = Math.round(totalSec / 60);
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const totalDurStr = totalSec > 0 ? (hrs > 0 ? `, ${hrs} hr ${mins} min` : `, ${totalMin || 1} min`) : '';
-    if (el.favoritesSubtitle) {
-      el.favoritesSubtitle.textContent = query
-        ? `${userNick} • ${state.favorites.length} of ${state.favorites.length} songs${totalDurStr}`
-        : `${userNick} • ${state.favorites.length} songs${totalDurStr}`;
-    }
+    const displayed = el.favoritesTracksList._virtualTracks;
+    const index = displayed?.findIndex(item => isSameFavoriteTrack(item, track));
+    if (index >= 0) displayed.splice(index, 1);
+    updateFavoritesSubtitle([...favoriteGroups(state.favorites).keys()]);
 
     if (targetRow) {
       targetRow.classList.add('track-row-removing');
@@ -1650,21 +1659,12 @@ window.HomeCache = HomeCache;
     const emptyHint = el.favoritesTracksList.querySelector('.empty-hint');
     if (emptyHint) emptyHint.remove();
 
-    const query = el.favoritesSearchInput ? el.favoritesSearchInput.value.trim().toLowerCase() : '';
-    const userNick = localStorage.getItem('swayin_user_nickname') || 'User';
-    const totalSec = (state.favorites || []).reduce((acc, t) => acc + (Number(t && t.duration) || 0), 0);
-    const totalMin = Math.round(totalSec / 60);
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const totalDurStr = totalSec > 0 ? (hrs > 0 ? `, ${hrs} hr ${mins} min` : `, ${totalMin || 1} min`) : '';
-    if (el.favoritesSubtitle) {
-      el.favoritesSubtitle.textContent = query
-        ? `${userNick} • ${state.favorites.length} of ${state.favorites.length} songs${totalDurStr}`
-        : `${userNick} • ${state.favorites.length} songs${totalDurStr}`;
-    }
+    const favorites = el.favoritesTracksList._virtualTracks ??= [];
+    favorites.unshift(track);
+    updateFavoritesSubtitle(favorites);
 
     const currentCanonicalId = state.currentTrack ? getTrackCanonicalId(state.currentTrack) : '';
-    const row = createTrackRow(track, 0, currentCanonicalId, 'favorites', state.favorites, el.favoritesTracksList);
+    const row = createTrackRow(track, 0, currentCanonicalId, 'favorites', favorites, el.favoritesTracksList);
     row.classList.add('track-row-adding');
     el.favoritesTracksList.prepend(row);
 
@@ -1714,13 +1714,14 @@ window.HomeCache = HomeCache;
     updateRpSaveButton();
     if (typeof syncTvkSaveButton === 'function') syncTvkSaveButton();
     if (state.currentView === 'favorites') {
-      if (exists) {
-        animateRemoveFavoriteTrackRow(track, sourceRow);
-      } else if (Array.isArray(el.favoritesTracksList?._virtualTracks) && el.favoritesTracksList._virtualTracks.length > 60) {
+      if (el.favoritesSearchInput?.value.trim() || getTrackSortMode('favorites') !== 'manual' ||
+          el.favoritesTracksList?._virtualTracks?.length > 60) {
         const mainEl = el.mainContent || document.getElementById('main-content') || document.querySelector('.main-content');
         const savedTop = mainEl ? mainEl.scrollTop : 0;
         renderFavoritesView();
         if (mainEl) mainEl.scrollTop = savedTop;
+      } else if (exists) {
+        animateRemoveFavoriteTrackRow(track, sourceRow);
       } else {
         animateAddFavoriteTrackRow(state.favorites[0]);
       }
@@ -1782,7 +1783,7 @@ window.HomeCache = HomeCache;
   }
 
   function updateFavoritesBadge() {
-    setNavCount(el.favoritesCount, state.favorites.length);
+    setNavCount(el.favoritesCount, favoriteGroups(state.favorites).size);
     if (typeof renderSidebarLibraryFeed === 'function') renderSidebarLibraryFeed();
   }
 
@@ -1858,11 +1859,26 @@ window.HomeCache = HomeCache;
   }
 
   function sortTracksFor(kind, tracks, playlistId) {
+    if (kind === 'favorites' && tracks === state.favorites) tracks = [...favoriteGroups(tracks).keys()];
     return floatPinned(pinScopeFor(kind, playlistId), sortTracks(tracks, getTrackSortMode(kind)));
   }
 
   function stampAddedAt(track) {
     return { ...track, addedAt: Date.now() };
+  }
+
+  function updateFavoritesSubtitle(tracks, matched = null) {
+    const totalSec = tracks.reduce((acc, t) => acc + (Number(t && t.duration) || 0), 0);
+    const totalMin = Math.round(totalSec / 60);
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const totalDurStr = totalSec > 0 ? (hrs > 0 ? `, ${hrs} hr ${mins} min` : `, ${totalMin || 1} min`) : '';
+    const userNick = localStorage.getItem('swayin_user_nickname') || 'User';
+    if (el.favoritesSubtitle) {
+      el.favoritesSubtitle.textContent = matched != null
+        ? `${userNick} • ${matched} of ${tracks.length} songs${totalDurStr}`
+        : `${userNick} • ${tracks.length} songs${totalDurStr}`;
+    }
   }
 
   function renderFavoritesView() {
@@ -1874,14 +1890,12 @@ window.HomeCache = HomeCache;
       const favViewScrollEl = el.viewFavorites || document.getElementById('view-favorites');
       if (favViewScrollEl) favViewScrollEl.scrollTop = 0;
     }
-    let filtered = state.favorites;
-    if (query) {
-      filtered = state.favorites.filter(t =>
-      (t.title && t.title.toLowerCase().includes(query)) ||
-      (t.artist && t.artist.toLowerCase().includes(query))
-      );
-    }
-    filtered = sortTracksFor('favorites', filtered);
+    const groups = favoriteGroups(state.favorites);
+    const favorites = [...groups.keys()];
+    const matches = query ? favorites.filter(track => groups.get(track).some(t =>
+      t.title?.toLowerCase().includes(query) || t.artist?.toLowerCase().includes(query)
+    )) : favorites;
+    const filtered = sortTracksFor('favorites', matches);
     const favSortMode = getTrackSortMode('favorites');
     if (el.favoritesSort) {
       el.favoritesSort.value = favSortMode;
@@ -1896,17 +1910,7 @@ window.HomeCache = HomeCache;
       }
     }
     if (typeof syncTableSortHeaders === 'function') syncTableSortHeaders('favorites', favSortMode);
-    const totalSec = (state.favorites || []).reduce((acc, t) => acc + (Number(t && t.duration) || 0), 0);
-    const totalMin = Math.round(totalSec / 60);
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const totalDurStr = totalSec > 0 ? (hrs > 0 ? `, ${hrs} hr ${mins} min` : `, ${totalMin || 1} min`) : '';
-    const userNick = localStorage.getItem('swayin_user_nickname') || 'User';
-    if (el.favoritesSubtitle) {
-      el.favoritesSubtitle.textContent = query
-        ? `${userNick} • ${filtered.length} of ${state.favorites.length} songs${totalDurStr}`
-        : `${userNick} • ${state.favorites.length} songs${totalDurStr}`;
-    }
+    updateFavoritesSubtitle(favorites, query ? filtered.length : null);
     if (el.favoritesTracksList) renderTracks(el.favoritesTracksList, filtered, 'favorites');
     setTimeout(() => loadFavoritesRecommendations(false), 150);
   }
@@ -4386,22 +4390,21 @@ window.HomeCache = HomeCache;
         if (typeof syncTableSortHeaders === 'function') syncTableSortHeaders('favorites', 'manual');
       }
       const savedScroll = el.mainContent ? el.mainContent.scrollTop : 0;
-      const displayed = Array.isArray(el.favoritesTracksList._virtualTracks) ? el.favoritesTracksList._virtualTracks : state.favorites;
+      const groups = favoriteGroups(state.favorites);
+      const displayed = Array.isArray(el.favoritesTracksList._virtualTracks)
+        ? el.favoritesTracksList._virtualTracks : [...groups.keys()];
+      if (displayed.length !== groups.size || new Set(displayed).size !== groups.size || displayed.some(track => !groups.has(track))) {
+        renderFavoritesView();
+        return;
+      }
       const [moved] = displayed.splice(fromIdx, 1);
       displayed.splice(toIdx, 0, moved);
-      state.favorites = displayed.slice();
+      // Keep every saved source when dragging a grouped row.
+      state.favorites = displayed.flatMap(track => groups.get(track));
       localStorage.setItem('devsize_favorites', JSON.stringify(state.favorites));
       el.favoritesTracksList._lastStartIndex = -1;
       el.favoritesTracksList._lastEndIndex = -1;
-      if (el.favoritesSubtitle) {
-        const totalSec = (state.favorites || []).reduce((acc, t) => acc + (Number(t && t.duration) || 0), 0);
-        const totalMin = Math.round(totalSec / 60);
-        const hrs = Math.floor(totalSec / 3600);
-        const mins = Math.floor((totalSec % 3600) / 60);
-        const totalDurStr = totalSec > 0 ? (hrs > 0 ? `, ${hrs} hr ${mins} min` : `, ${totalMin || 1} min`) : '';
-        const userNick = localStorage.getItem('swayin_user_nickname') || 'User';
-        el.favoritesSubtitle.textContent = `${userNick} • ${state.favorites.length} songs${totalDurStr}`;
-      }
+      updateFavoritesSubtitle(displayed);
       if (el.mainContent) el.mainContent.scrollTop = savedScroll;
     }
   });
@@ -9235,7 +9238,7 @@ window.HomeCache = HomeCache;
         if (r.dataset.viewTarget) {
           r.classList.toggle('active', state.currentView === r.dataset.viewTarget);
           if (r.dataset.viewTarget === 'favorites') {
-            const favCount = (state.favorites || []).length;
+            const favCount = favoriteGroups(state.favorites || []).size;
             r.querySelector('.sb-favorites-play').hidden = !favCount;
             const subSpan = r.querySelector('.sb-lib-sub span');
             if (subSpan) subSpan.textContent = `${favCount} ${favCount === 1 ? 'song' : 'songs'}`;
@@ -9311,7 +9314,7 @@ window.HomeCache = HomeCache;
       likedRow.dataset.i18nTitle = 'Favorites';
       likedRow.dataset.viewTarget = 'favorites';
       if (!forceAnim) likedRow.classList.add('no-sb-anim');
-      const favCount = (state.favorites || []).length;
+      const favCount = favoriteGroups(state.favorites || []).size;
       likedRow.innerHTML = `
         <div class="sb-lib-cover liked-grad">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path fill="currentColor" d="M2 9.1371C2 14 6.01943 16.5914 8.96173 18.9109C10 19.7294 11 20.5 12 20.5C13 20.5 14 19.7294 15.0383 18.9109C17.9806 16.5914 22 14 22 9.1371C22 4.27416 16.4998 0.825464 12 5.50063C7.50016 0.825464 2 4.27416 2 9.1371Z"/></svg>
@@ -9693,7 +9696,7 @@ window.HomeCache = HomeCache;
     const pinBadgeSvg = '<svg class="sp-card-pin-icon" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path fill="currentColor" d="M19.1835 7.80516L16.2188 4.83755C14.1921 2.8089 13.1788 1.79457 12.0904 2.03468C11.0021 2.2748 10.5086 3.62155 9.5217 6.31506L8.85373 8.1381C8.59063 8.85617 8.45908 9.2152 8.22239 9.49292C8.11619 9.61754 7.99536 9.72887 7.86251 9.82451C7.56644 10.0377 7.19811 10.1392 6.46145 10.3423C4.80107 10.8 3.97088 11.0289 3.65804 11.5721C3.5228 11.8069 3.45242 12.0735 3.45413 12.3446C3.45809 12.9715 4.06698 13.581 5.28476 14.8L6.69935 16.2163L2.22345 20.6964C1.92552 20.9946 1.92552 21.4782 2.22345 21.7764C2.52138 22.0746 3.00443 22.0746 3.30236 21.7764L7.77841 17.2961L9.24441 18.7635C10.4699 19.9902 11.0827 20.6036 11.7134 20.6045C11.9792 20.6049 12.2404 20.5358 12.4713 20.4041C13.0192 20.0914 13.2493 19.2551 13.7095 17.5825C13.9119 16.8472 14.013 16.4795 14.2254 16.1835C14.3184 16.054 14.4262 15.9358 14.5468 15.8314C14.8221 15.593 15.1788 15.459 15.8922 15.191L17.7362 14.4981C20.4 13.4973 21.7319 12.9969 21.9667 11.9115C22.2014 10.826 21.1954 9.81905 19.1835 7.80516Z"/></svg>';
 
     
-    const favCount = (state.favorites || []).length;
+    const favCount = favoriteGroups(state.favorites || []).size;
     const likedCard = document.createElement('div');
     likedCard.className = 'sp-card sp-card-liked';
     likedCard.role = 'button';
