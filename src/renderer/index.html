@@ -3349,7 +3349,10 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
             <div class="m3-group">
             <div class="setting-item" id="update-channel" hidden data-basic>
               <div class="setting-item-top">
-                <span class="setting-name" id="update-channel-label" data-i18n>Update channel</span>
+                <div class="channel-description">
+                  <span class="setting-name" id="update-channel-label" data-i18n>Update channel</span>
+                  <span class="setting-hint" data-i18n>Beta builds may be unstable.</span>
+                </div>
                 <div class="channel-actions">
                   <div role="radiogroup" aria-labelledby="update-channel-label" data-i18n-fixed>
                     <label><input type="radio" name="channel" value="main"> main</label>
@@ -3358,7 +3361,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                   <button type="button" class="btn-outline-pill" id="btn-reinstall-channel" data-i18n>Install from channel</button>
                 </div>
               </div>
-              <span class="setting-hint" data-i18n>Beta builds may be unstable.</span>
               <span role="status" data-i18n-fixed></span>
             </div>
 
