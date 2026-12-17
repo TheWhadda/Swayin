@@ -1890,11 +1890,42 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
       api.getUpdateChannel().then(current => {
         const select = () => options.forEach(input => { input.checked = input.value === current; });
         select();
+        let revision = 0;
+        const refreshAction = async () => {
+          const id = ++revision;
+          const label = key => {
+            if (id !== revision) return;
+            reinstall.dataset.i18nEn = key;
+            reinstall.textContent = t(key);
+          };
+          label('Install from channel');
+          try {
+            const installed = await api.getAppVersion();
+            if (id !== revision || !installed) return;
+            // A stable and a beta build can never have the same version.
+            if (installed.includes('-beta.') !== (current === 'beta')) {
+              label('Switch version');
+              return;
+            }
+            const response = await fetch('https://thewhadda.github.io/Swayin/' + current + '.json', {
+              cache: 'no-store', signal: AbortSignal.timeout(5000)
+            });
+            if (!response.ok) return;
+            const {tag_name} = await response.json();
+            if (tag_name) label(tag_name === 'v' + installed ? 'Reinstall' : 'Switch version');
+          } catch {
+            // Keep the neutral action when the manifest is unavailable.
+          }
+        };
         channelRow.hidden = false;
+        new IntersectionObserver(([entry]) => {
+          if (entry.isIntersecting) refreshAction();
+        }).observe(channelRow);
         channelRow.addEventListener('change', async event => {
           setBusy(true);
           try {
             current = await api.setUpdateChannel(event.target.value);
+            refreshAction();
             status.textContent = '';
           } catch {
             select();
