@@ -485,6 +485,25 @@ app.on('browser-window-created', (_,win) => {
                 throw new Error(id + ' has wrong visibility at ' + innerWidth);
               }
             }
+            const controls = [...document.querySelectorAll(
+              '#btn-toggle-fav, #btn-picked-dislike, #playbar .playback-controls button'
+            )].filter(button => button.getClientRects().length);
+            let previousRight = controls[0].getBoundingClientRect().left;
+            for (const button of controls) {
+              const rect = button.getBoundingClientRect();
+              const size = innerWidth <= 360 ? 32 : 36;
+              if (rect.width < size || rect.height < size || Math.abs(rect.left - previousRight) > 0.5) {
+                throw new Error(button.id + ' has a small or separated target at ' + innerWidth);
+              }
+              for (const x of [rect.left + 1, rect.right - 1]) {
+                for (const y of [rect.top + 1, rect.bottom - 1]) {
+                  if (document.elementFromPoint(x, y)?.closest('button') !== button) {
+                    throw new Error(button.id + ' missed corner at ' + [x, y]);
+                  }
+                }
+              }
+              previousRight = rect.right;
+            }
             const back = document.getElementById('btn-mini-player-back');
             const r = back.getBoundingClientRect();
             const bar = document.getElementById('playbar');
