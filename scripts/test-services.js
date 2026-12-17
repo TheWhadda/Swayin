@@ -25,6 +25,45 @@ app.on('browser-window-created', (_, win) => {
             throw Error('Missing local import: ' + method);
           }
         }
+        const sample = prefix => ['Amber','Blaze','Coral','Dawn','Ember','Forest'].map((name,i) => ({
+          id: prefix + i, title: prefix + name, artist: name, platform:'youtube', cover:'missing-test-cover.png'
+        }));
+        state.history = sample('history');
+        setPickedWave(sample('previous'));
+        localStorage.setItem('swayin_home_layout', 'spotify');
+        const oldMix = {day:getLocalDateString(), mixes:[
+          {id:'old', tracks:sample('original'), artists:['Amber']},
+          {id:'keep', tracks:sample('backup'), artists:['Dawn']}
+        ]};
+        window.HomeCache.set('daily_mixes', oldMix);
+        window.computeTasteProfile = async () => ({seeds:state.history});
+        window.planMixes = async () => oldMix.mixes.map(mix => ({artists:mix.artists, seeds:state.history}));
+        const requests = [];
+        const originalFetch = window.fetch;
+        window.fetch = async (url, opts) => {
+          if (!String(url).includes('/api/vibe')) return originalFetch(url,opts);
+          const body = JSON.parse(opts.body);
+          requests.push(body);
+          const mix = body.limit === 20;
+          if (mix && requests.filter(r => r.limit === 20).length === 2) throw Error('Second mix unavailable');
+          const fresh = body.refresh && body.avoid.ids.includes(mix ? 'original0' : 'previous0');
+          return {json:async () => ({success:true, tracks:sample(mix ? (fresh?'daily':'original') : (fresh?'next':'previous'))})};
+        };
+        const refresh = document.getElementById('btn-regen-mixes');
+        refresh.click();
+        await waitFor(() => requests.length >= 3 && !refresh.disabled, 'Supermix and Daily Mix refresh requests');
+        if (!myWaveCurrentTracks.some(t => t.id === 'next0')) throw Error('Repeated Supermix');
+        if (readTodayCachedMixes(getLocalDateString())?.mixes[0]?.tracks[0]?.id !== 'daily0') throw Error('Repeated Daily Mix');
+        if (readTodayCachedMixes(getLocalDateString())?.mixes[1]?.id !== 'keep') throw Error('Lost second mix');
+        if (document.querySelectorAll('#sp-made .mix-cover-play').length !== 3) throw Error('Missing refreshed cards');
+        window.fetch = async (url, opts) => {
+          if (String(url).includes('/api/vibe') || String(url).includes('/api/hot')) throw Error('Offline');
+          return originalFetch(url, opts);
+        };
+        refresh.click();
+        await waitFor(() => !refresh.disabled, 'offline refresh');
+        if (readTodayCachedMixes(getLocalDateString())?.mixes[0]?.tracks[0]?.id !== 'daily0') throw Error('Lost Daily Mix offline');
+        window.fetch = originalFetch;
         const played = [];
         window.playTrack = track => played.push(track.id);
         const period = recapPeriod('monthly');

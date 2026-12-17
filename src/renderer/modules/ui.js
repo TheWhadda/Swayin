@@ -3867,24 +3867,6 @@ window.ensureUiPackStyles = ensureUiPackStyles;
   }
 
 
-  function setRowPlayAction(button, pause) {
-    button.classList.toggle('show-pause', pause);
-    const action = pause ? 'Пауза' : 'Воспроизвести';
-    button.setAttribute('aria-label', action + ' — ' + button.dataset.playTitle);
-  }
-
-  function createCoverPlayButton(title, pause = false) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'btn-row-play';
-    button.dataset.playTitle = title;
-    button.innerHTML = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">' +
-      '<path class="row-play" d="M7 4.5a1 1 0 0 1 1.5-.86l12 7.5a1 1 0 0 1 0 1.72l-12 7.5A1 1 0 0 1 7 19.5Z"/>' +
-      '<path class="row-pause" d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>';
-    setRowPlayAction(button, pause);
-    return button;
-  }
-
   function syncRowPlayActions() {
     const playing = el.btnPlayPause?.classList.contains('playing');
     document.querySelectorAll('.track-row.playing .btn-row-play, .track-row .btn-row-play.show-pause').forEach(button => {
@@ -10686,7 +10668,7 @@ function bindCoverHoldZoom(wrapEl) {
         limit: 10,
         clientProfile: profile,
         seeds: profile.seeds,
-        avoid: getWaveAvoid()
+        avoid: getWaveAvoid(isRefresh ? myWaveCurrentTracks : [])
       };
       if (isRefresh) {
         vibePayload.refresh = true;
@@ -11255,6 +11237,7 @@ function bindCoverHoldZoom(wrapEl) {
     img.alt = '';
     let attempt = 0;
     img.addEventListener('error', () => {
+      if (img.parentNode !== wrap) return;
       attempt++;
       if (attempt < list.length) {
         img.src = list[attempt];
@@ -11263,7 +11246,9 @@ function bindCoverHoldZoom(wrapEl) {
         if (card) {
           card.remove();
         } else {
+          const playButton = wrap.querySelector('.mix-cover-play');
           showCoverPlaceholder(wrap);
+          if (playButton) wrap.appendChild(playButton);
         }
       }
     });
