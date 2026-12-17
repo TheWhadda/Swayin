@@ -1881,20 +1881,73 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     if (channelRow && api?.getUpdateChannel) {
       const options = channelRow.querySelectorAll('input');
       const status = channelRow.querySelector('[role=status]');
+      const reinstall = $('btn-reinstall-channel');
+      const setBusy = busy => {
+        options.forEach(input => { input.disabled = busy; });
+        reinstall.disabled = busy;
+        btn.disabled = busy;
+      };
       api.getUpdateChannel().then(current => {
         const select = () => options.forEach(input => { input.checked = input.value === current; });
         select();
+        let revision = 0;
+        const refreshAction = async () => {
+          const id = ++revision;
+          const label = key => {
+            if (id !== revision) return;
+            reinstall.dataset.i18nEn = key;
+            reinstall.textContent = t(key);
+          };
+          label('Install from channel');
+          try {
+            const installed = await api.getAppVersion();
+            if (id !== revision || !installed) return;
+            // A stable and a beta build can never have the same version.
+            if (installed.includes('-beta.') !== (current === 'beta')) {
+              label('Switch version');
+              return;
+            }
+            const response = await fetch('https://thewhadda.github.io/Swayin/' + current + '.json', {
+              cache: 'no-store', signal: AbortSignal.timeout(5000)
+            });
+            if (!response.ok) return;
+            const {tag_name} = await response.json();
+            if (tag_name) label(tag_name === 'v' + installed ? 'Reinstall' : 'Switch version');
+          } catch {
+            // Keep the neutral action when the manifest is unavailable.
+          }
+        };
         channelRow.hidden = false;
+        new IntersectionObserver(([entry]) => {
+          if (entry.isIntersecting) refreshAction();
+        }).observe(channelRow);
         channelRow.addEventListener('change', async event => {
-          options.forEach(input => { input.disabled = true; });
+          setBusy(true);
           try {
             current = await api.setUpdateChannel(event.target.value);
+            refreshAction();
             status.textContent = '';
           } catch {
             select();
             status.textContent = t('Could not change channel. Try again later.');
           } finally {
-            options.forEach(input => { input.disabled = false; });
+            setBusy(false);
+          }
+        });
+        reinstall.addEventListener('click', async () => {
+          setBusy(true);
+          status.textContent = t('Preparing installation…');
+          try {
+            const {status: result} = await api.reinstallChannel();
+            if (result === 'unpacked') status.textContent = t('Install Swayin first.');
+            else if (result === 'retry') status.textContent = t('Please try again in a moment.');
+            else if (result === 'installing') status.textContent = t('Restarting…');
+            else if (result === 'later') status.textContent = '';
+            else status.textContent = t('Could not prepare installation.');
+          } catch {
+            status.textContent = t('Could not prepare installation.');
+          } finally {
+            setBusy(false);
           }
         });
       }).catch(() => {}); // Other platforms have no Windows update channels.
@@ -2084,18 +2137,12 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
             if (v) currentAppVersion = v;
           } catch (_) {}
         }
-        const cacheBuster = Date.now();
-        const res = await fetch(`https://api.github.com/repos/TheWhadda/Swayin/releases/latest?_=${cacheBuster}`, {
-          headers: {
-            'User-Agent': 'Swayin',
-            'Accept': 'application/vnd.github.v3+json',
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Pragma': 'no-cache',
-            'Expires': '0'
-          }
+        const res = await fetch('https://thewhadda.github.io/Swayin/main.json', {
+          cache: 'no-store', signal: AbortSignal.timeout(9000), redirect: 'error'
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
+        if (json.draft || json.prerelease || !/^v\d+\.\d+\.\d+$/.test(json.tag_name)) throw new Error('Invalid main manifest');
         const latestVersion = (json.tag_name || '').replace(/^v/i, '').trim();
         fallbackReleaseUrl = json.html_url || 'https://github.com/TheWhadda/Swayin/releases/latest';
         if (isNewerVersion(latestVersion, currentAppVersion)) {
@@ -2147,34 +2194,10 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     }
 
     if (api && api.onUpdateAvailable) {
-      api.onUpdateAvailable(async (info) => {
+      api.onUpdateAvailable((info) => {
         restoreButton();
         latestUpdateInfo = { ...(info || {}) };
         canNativeInstall = !!info?.canInstall;
-
-        const hasImg = latestUpdateInfo.releaseNotes && /<img/i.test(latestUpdateInfo.releaseNotes);
-        const hasPublishedAt = !!latestUpdateInfo.publishedAt;
-
-        if (!hasImg || !hasPublishedAt) {
-          try {
-            const res = await fetch(`https://api.github.com/repos/TheWhadda/Swayin/releases/latest?_=${Date.now()}`, {
-              headers: {
-                'User-Agent': 'Swayin',
-                'Accept': 'application/vnd.github.v3+json',
-                'Cache-Control': 'no-cache, no-store, must-revalidate',
-                'Pragma': 'no-cache',
-                'Expires': '0'
-              }
-            });
-            if (res.ok) {
-              const gh = await res.json();
-              if (gh.body) latestUpdateInfo.releaseNotes = gh.body;
-              if (gh.published_at) latestUpdateInfo.publishedAt = gh.published_at;
-              if (gh.html_url) latestUpdateInfo.htmlUrl = gh.html_url;
-              if (gh.tag_name && !latestUpdateInfo.version) latestUpdateInfo.version = gh.tag_name;
-            }
-          } catch (_) {}
-        }
 
         populateOtaUpdateSheet(latestUpdateInfo);
       });

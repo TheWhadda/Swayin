@@ -13,7 +13,7 @@ app.on('browser-window-created', (_, win) => {
         const visible = selector => !!get(selector)?.getClientRects().length;
         const rowVisible = selector => !!get(selector).closest(".setting-item").getClientRects().length;
         const mode = get('#settings-advanced-mode');
-        const aboutLast = () => get('#settings-nav').lastElementChild.dataset.cat === 'about';
+        const aboutLast = () => get('#settings-nav-account').previousElementSibling.previousElementSibling.dataset.cat === 'about';
         const plugins = '#settings-nav [data-cat="plugins"]';
         const timeout = '#slider-stream-timeout';
         if (${reloaded}) {
@@ -41,6 +41,11 @@ app.on('browser-window-created', (_, win) => {
         beta.click();
         for (let i=0; i<50 && (beta.disabled || !beta.checked); i++) await new Promise(r=>setTimeout(r,20));
         if (await window.electronAPI.getUpdateChannel() !== 'beta') return 'beta not saved';
+        const install = get('#btn-reinstall-channel');
+        if (!visible('#btn-reinstall-channel') || install.disabled) return 'missing reinstall button';
+        install.click();
+        for (let i=0; i<50 && install.disabled; i++) await new Promise(r=>setTimeout(r,20));
+        if (!get('#update-channel [role=status]').textContent || beta.disabled) return 'missing unpacked status';
         const account = get('#settings-nav-account').getBoundingClientRect();
         if (account.bottom > get('#view-settings .settings-view').getBoundingClientRect().bottom + 1) return 'profile clipped';
         get('#settings-nav [data-cat="tracks"]').click();

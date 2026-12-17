@@ -1513,8 +1513,8 @@ body.perf .my-wave-ambient-light {
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
+  background: rgb(0 0 0 / 60%);
+  color: white;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1929,6 +1929,10 @@ body.classic-track-rows .track-row:not(.is-dragging).pressed {
   height: 56px;
   border-radius: 50%;
   z-index: 4;
+}
+
+.mix-cover-play:hover {
+  background-color: rgb(0 0 0 / 85%);
 }
 
 .sp-card-cover > .mix-cover-play > svg {
@@ -8512,7 +8516,7 @@ body.mini .playbar {
   padding: 10px 12px !important;
   box-sizing: border-box !important;
   display: grid !important;
-  grid-template-columns: 42px minmax(0, 1fr) auto auto !important;
+  grid-template-columns: 42px minmax(0, 1fr) auto auto auto !important;
   grid-template-rows: 1fr !important;
   column-gap: 10px !important;
   row-gap: 0 !important;
@@ -8562,7 +8566,6 @@ body.mini .playbar-center {
 }
 
 body.mini #btn-edit-current-track,
-body.mini #btn-picked-dislike,
 body.mini #btn-playbar-more,
 body.mini #btn-playbar-share,
 body.mini #btn-shuffle,
@@ -8677,6 +8680,13 @@ body.mini .playbar-left .track-title {
   box-sizing: border-box !important;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.force-reduced-motion) body.mini #playbar-title {
+    width: max-content !important;
+    mask-image: none !important;
+  }
+}
+
 body.mini .track-artist,
 body.mini .playbar-left .track-artist {
   display: block !important;
@@ -8701,6 +8711,14 @@ body.mini .track-artist .track-source-badge {
 
 body.mini #btn-toggle-fav {
   grid-column: 3 !important;
+}
+
+body.mini #btn-picked-dislike {
+  grid-column: 4 !important;
+}
+
+body.mini #btn-toggle-fav,
+body.mini #btn-picked-dislike {
   grid-row: 1 !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -8723,6 +8741,7 @@ body.mini #btn-toggle-fav {
   cursor: pointer !important;
 }
 
+body.mini #btn-picked-dislike svg,
 body.mini #btn-toggle-fav svg {
   width: 18px !important;
   height: 18px !important;
@@ -8730,6 +8749,7 @@ body.mini #btn-toggle-fav svg {
   stroke-width: 1.8 !important;
 }
 
+body.mini #btn-picked-dislike[aria-pressed="true"],
 body.mini #btn-toggle-fav.active,
 body.mini #btn-toggle-fav.is-fav,
 body.mini #btn-toggle-fav.favorited {
@@ -8743,6 +8763,7 @@ body.mini #btn-toggle-fav.favorited svg {
   stroke: currentColor !important;
 }
 
+body.mini #btn-picked-dislike:enabled:hover,
 body.mini #btn-toggle-fav:hover {
   background: rgba(255, 255, 255, 0.1) !important;
   color: #ffffff !important;
@@ -8759,12 +8780,14 @@ body.mini #btn-mini-player-back {
   cursor: pointer;
 }
 
+body.mini #btn-toggle-fav:focus-visible,
+body.mini #btn-picked-dislike:focus-visible,
 body.mini #btn-mini-player-back:focus-visible {
   outline: 2px solid currentColor !important;
   outline-offset: -2px;
 }
 
-@media (max-width: 320px) {
+@media (max-width: 360px) {
   body.mini .playbar {
     padding-inline: 6px !important;
     column-gap: 3px !important;
@@ -8774,8 +8797,21 @@ body.mini #btn-mini-player-back:focus-visible {
   }
 }
 
+@media (max-width: 340px) {
+  body.mini .playbar {
+    grid-template-columns: 42px minmax(0, 1fr) auto !important;
+  }
+  body.mini #btn-toggle-fav,
+  body.mini #btn-picked-dislike {
+    display: none !important;
+  }
+  body.mini #playbar .playback-controls {
+    grid-column: 3 !important;
+  }
+}
+
 body.mini .playback-controls {
-  grid-column: 4 !important;
+  grid-column: 5 !important;
   grid-row: 1 !important;
   display: flex !important;
   align-items: center !important;
@@ -29678,7 +29714,8 @@ html body :is(.setting-name, .nav-item-label, .theme-mode-btn, .m3-dropdown-trig
   font-variation-settings: 'wght' var(--app-font-weight-medium, 500);
 }
 
-html body :is(.track-row-title, .hd-card-title, .sp-card-title, .sp-tile-title, .home-compact-title, .search-album-title, .playlist-item-name, .btn-pill-primary) {
+html body :is(.track-row-title, .hd-card-title, .sp-card-title, .sp-tile-title, .home-compact-title, .search-album-title, .playlist-item-name, .btn-pill-primary),
+#btn-reinstall-channel {
   font-weight: var(--app-font-weight-semibold, 600) !important;
   font-variation-settings: 'wght' var(--app-font-weight-semibold, 600);
 }
@@ -31405,8 +31442,8 @@ html body #playbar :is(#btn-shuffle, #btn-repeat).active :is(svg, path, line, po
 html body #playbar :is(#btn-shuffle, #btn-repeat).active::after {
   background: var(--control-accent, var(--md-sys-color-primary)) !important;
 }
-html body #sidebar .liked-grad svg,
-html body #sidebar .liked-grad svg path,
+html body #sidebar .liked-grad > svg,
+html body #sidebar .liked-grad > svg path,
 html body #sidebar #nav-favorites svg path,
 html body .favorites-heart-cover svg path {
   color: #ff4056 !important;
@@ -31754,15 +31791,53 @@ html body .favorites-heart-cover svg path {
 }
 
 #update-channel[hidden], #update-channel [role="status"]:empty { display: none !important; }
+#update-channel .setting-item-top {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+#update-channel .channel-description,
+#update-channel .channel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+#update-channel .channel-actions {
+  align-items: center;
+}
+#btn-reinstall-channel,
+#btn-check-updates {
+  font-size: 0.75rem;
+}
+#btn-reinstall-channel {
+  min-height: 36px;
+  height: auto;
+  white-space: normal;
+}
+#btn-reinstall-channel:enabled {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  cursor: pointer;
+}
+#btn-reinstall-channel:enabled:hover {
+  opacity: 0.9;
+}
+#btn-reinstall-channel:disabled {
+  opacity: 0.5;
+}
 #update-channel [role="radiogroup"] {
   display: flex;
   gap: 16px;
   accent-color: var(--md-sys-color-primary);
 }
+#update-channel-label,
 #update-channel label {
   display: flex;
   align-items: center;
-  gap: 5px;
   min-height: 32px;
+}
+#update-channel label {
+  gap: 5px;
   cursor: pointer;
 }

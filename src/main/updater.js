@@ -188,7 +188,7 @@ function initUpdater(getWindow) {
       ipcMain.handle('update-check', () => ({launcher:true, status:'unpacked'}));
       return;
     }
-    ipcMain.handle('update-check', async () => ({launcher:true, status:await run(true)}));
+    ipcMain.handle('update-check', async (_, action) => ({launcher:true, status:await run(true, action === 'reinstall')}));
     setTimeout(() => run(), CHECK_DELAY_MS);
     setInterval(() => run(), CHECK_EVERY_MS).unref();
     return;
@@ -344,19 +344,19 @@ function initUpdater(getWindow) {
     isDownloadingAsset = false;
   }
 
-  const checkViaGithubApi = async () => {
+  const checkManifest = async () => {
     try {
       const currentVersion = pkg.version || app.getVersion();
       let json = null;
       try {
-        const res = await fetch('https://api.github.com/repos/TheWhadda/Swayin/releases/latest', {
-          headers: { 'User-Agent': 'Swayin' },
+        const res = await fetch('https://thewhadda.github.io/Swayin/main.json', {
+          cache: 'no-store', redirect: 'error',
           signal: AbortSignal.timeout(9000)
         });
         if (res.ok) json = await res.json();
       } catch (_) {}
 
-      if (json && json.tag_name) {
+      if (json && !json.prerelease && !json.draft && /^v\d+\.\d+\.\d+$/.test(json.tag_name)) {
         const latestVer = String(json.tag_name || '').replace(/^v/i, '').trim();
         if (isNewer(latestVer, currentVersion)) {
           const assets = Array.isArray(json.assets) ? json.assets : [];
@@ -376,7 +376,7 @@ function initUpdater(getWindow) {
             releaseNotes: json.body || '',
             publishedAt: json.published_at || '',
             htmlUrl: json.html_url || `${releasesUrl}/tag/v${latestVer}`,
-            assetUrl: matchedAsset ? matchedAsset.browser_download_url : null,
+            assetUrl: matchedAsset ? releasesUrl + '/download/' + json.tag_name + '/' + encodeURIComponent(matchedAsset.name) : null,
             assetName: matchedAsset ? matchedAsset.name : null,
             ymlUrl,
             sha256: assetDigest
@@ -462,12 +462,11 @@ function initUpdater(getWindow) {
       manualCheck = false;
     }
   };
-  const fallbackFetchGitHub = checkViaGithubApi;
   let autoUpdater = null;
   let isDownloaded = false;
 
   const check = () => {
-    return checkViaGithubApi();
+    return checkManifest();
   };
 
   try { ipcMain.removeHandler('update-check'); } catch (_) {}

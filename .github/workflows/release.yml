@@ -1,14 +1,21 @@
 name: Windows release
 on:
+  push:
+    branches: [main]
+    paths: ['docs/**']
   workflow_dispatch:
     inputs:
+      pages_only:
+        description: Rebuild Pages without publishing a release
+        type: boolean
+        default: false
       release_title:
         description: English release title
-        required: true
+        required: false
         type: string
       release_notes:
         description: English release notes
-        required: true
+        required: false
         type: string
 
 permissions:
@@ -16,9 +23,17 @@ permissions:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev'
+    if: github.event_name == 'workflow_dispatch' && !inputs.pages_only && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: windows-latest
     steps:
+      - name: Validate release metadata
+        env:
+          RELEASE_TITLE: ${{ inputs.release_title }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_TITLE) -or [string]::IsNullOrWhiteSpace($env:RELEASE_NOTES)) {
+            throw 'Release title and notes are required'
+          }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -71,3 +86,43 @@ jobs:
             [[ "$GITHUB_REF" == refs/heads/main && "$version" != *-* ]]
           fi
           gh release create "$tag" "${files[0]}" latest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES" "${flags[@]}"
+
+  pages:
+    needs: release
+    if: >-
+      always() && !cancelled() &&
+      (needs.release.result == 'success' ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (inputs.pages_only && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')))
+    runs-on: ubuntu-latest
+    concurrency: swayin-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: stable
+          sparse-checkout: docs
+          persist-credentials: false
+      - name: Assemble both feeds from published releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          node scripts/pages-manifests.cjs "$RUNNER_TEMP/latest.json" "$RUNNER_TEMP/releases.json" stable/docs
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: stable/docs
+      - id: deployment
+        uses: actions/deploy-pages@v4
