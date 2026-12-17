@@ -31791,6 +31791,18 @@ html body .favorites-heart-cover svg path {
 }
 
 #update-channel[hidden], #update-channel [role="status"]:empty { display: none !important; }
+#update-channel .setting-item-top,
+#update-channel .channel-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+#btn-reinstall-channel {
+  min-height: 36px;
+  height: auto;
+  white-space: normal;
+}
 #update-channel [role="radiogroup"] {
   display: flex;
   gap: 16px;

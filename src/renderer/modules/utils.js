@@ -1881,12 +1881,18 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     if (channelRow && api?.getUpdateChannel) {
       const options = channelRow.querySelectorAll('input');
       const status = channelRow.querySelector('[role=status]');
+      const reinstall = $('btn-reinstall-channel');
+      const setBusy = busy => {
+        options.forEach(input => { input.disabled = busy; });
+        reinstall.disabled = busy;
+        btn.disabled = busy;
+      };
       api.getUpdateChannel().then(current => {
         const select = () => options.forEach(input => { input.checked = input.value === current; });
         select();
         channelRow.hidden = false;
         channelRow.addEventListener('change', async event => {
-          options.forEach(input => { input.disabled = true; });
+          setBusy(true);
           try {
             current = await api.setUpdateChannel(event.target.value);
             status.textContent = '';
@@ -1894,7 +1900,23 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
             select();
             status.textContent = t('Could not change channel. Try again later.');
           } finally {
-            options.forEach(input => { input.disabled = false; });
+            setBusy(false);
+          }
+        });
+        reinstall.addEventListener('click', async () => {
+          setBusy(true);
+          status.textContent = t('Preparing installation…');
+          try {
+            const {status: result} = await api.reinstallChannel();
+            if (result === 'unpacked') status.textContent = t('Install Swayin first.');
+            else if (result === 'retry') status.textContent = t('Please try again in a moment.');
+            else if (result === 'installing') status.textContent = t('Restarting…');
+            else if (result === 'later') status.textContent = '';
+            else status.textContent = t('Could not prepare installation.');
+          } catch {
+            status.textContent = t('Could not prepare installation.');
+          } finally {
+            setBusy(false);
           }
         });
       }).catch(() => {}); // Other platforms have no Windows update channels.

@@ -8514,7 +8514,7 @@ function bindCoverHoldZoom(wrapEl) {
     if (searchBox && nav.firstElementChild !== searchBox) {
       nav.insertBefore(searchBox, nav.firstElementChild);
     }
-    const order = ['interface', 'home', 'theme', 'banners', 'tracks', 'integrations', 'storage', 'advanced', 'custom-themes', 'plugins'];
+    const order = ['interface', 'home', 'theme', 'banners', 'tracks', 'integrations', 'storage', 'advanced', 'custom-themes', 'plugins', 'about'];
     const buttons = Array.from(nav.querySelectorAll('.settings-nav-btn'));
     if (!buttons.length) return;
     const btnMap = new Map();
@@ -8536,8 +8536,6 @@ function bindCoverHoldZoom(wrapEl) {
     if (accountBtn) {
       nav.appendChild(accountBtn);
     }
-    const about = btnMap.get('about');
-    if (about) nav.appendChild(about);
   }
   window.reorderSettingsNav = reorderSettingsNav;
 

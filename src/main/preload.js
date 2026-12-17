@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   getUpdateChannel: () => ipcRenderer.invoke('get-update-channel'),
   setUpdateChannel: channel => ipcRenderer.invoke('set-update-channel', channel),
+  reinstallChannel: () => ipcRenderer.invoke('update-check', 'reinstall'),
   checkForUpdates: () => ipcRenderer.invoke('update-check'),
   updateAction: (action) => ipcRenderer.send('update-action', action),
   installUpdateNow: () => {

@@ -217,11 +217,26 @@ test('beta persists, uses only published beta assets and allows return to main',
   assert.deepEqual(fs.readFileSync(pending),bytes);
   f.app.getVersion=()=>version;
   assert.equal((await f.manual()).status,'current');
+  assert.equal((await f.handlers['update-check'](null,'reinstall')).status,'later');
+  assert.deepEqual(f.events,['beta','ask','ask']);
   set('main');
   f.win.expected='1.2.3';
   assert.equal((await f.manual()).status,'later');
-  assert.deepEqual(f.events,['beta','ask','download','ask']);
+  assert.deepEqual(f.events,['beta','ask','ask','download','ask']);
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(pending)).digest('hex'),f.hash);
+});
+
+test('explicit reinstall verifies the current build and waits for confirmation',async t=>{
+  const f=setup(t);
+  f.app.getVersion=()=>'1.2.3';
+  const reinstall=()=>f.handlers['update-check'](null,'reinstall');
+  assert.equal((await f.manual()).status,'current');
+  assert.equal((await reinstall()).status,'later');
+  assert.deepEqual(f.events,['download','ask']);
+  f.win.confirmInstall=true;
+  assert.equal((await reinstall()).status,'installing');
+  assert.deepEqual(f.events.at(-2),['Swayin Launcher.exe','--apply-update','9876',f.hash]);
+  assert.equal(f.events.at(-1),'quit');
 });
 
 test('broken beta manifests never fall through to main or the API',async t=>{
