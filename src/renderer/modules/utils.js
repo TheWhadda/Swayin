@@ -2084,18 +2084,12 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
             if (v) currentAppVersion = v;
           } catch (_) {}
         }
-        const cacheBuster = Date.now();
-        const res = await fetch(`https://api.github.com/repos/TheWhadda/Swayin/releases/latest?_=${cacheBuster}`, {
-          headers: {
-            'User-Agent': 'Swayin',
-            'Accept': 'application/vnd.github.v3+json',
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
-            'Pragma': 'no-cache',
-            'Expires': '0'
-          }
+        const res = await fetch('https://thewhadda.github.io/Swayin/main.json', {
+          cache: 'no-store', signal: AbortSignal.timeout(9000), redirect: 'error'
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const json = await res.json();
+        if (json.draft || json.prerelease || !/^v\d+\.\d+\.\d+$/.test(json.tag_name)) throw new Error('Invalid main manifest');
         const latestVersion = (json.tag_name || '').replace(/^v/i, '').trim();
         fallbackReleaseUrl = json.html_url || 'https://github.com/TheWhadda/Swayin/releases/latest';
         if (isNewerVersion(latestVersion, currentAppVersion)) {
@@ -2147,34 +2141,10 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     }
 
     if (api && api.onUpdateAvailable) {
-      api.onUpdateAvailable(async (info) => {
+      api.onUpdateAvailable((info) => {
         restoreButton();
         latestUpdateInfo = { ...(info || {}) };
         canNativeInstall = !!info?.canInstall;
-
-        const hasImg = latestUpdateInfo.releaseNotes && /<img/i.test(latestUpdateInfo.releaseNotes);
-        const hasPublishedAt = !!latestUpdateInfo.publishedAt;
-
-        if (!hasImg || !hasPublishedAt) {
-          try {
-            const res = await fetch(`https://api.github.com/repos/TheWhadda/Swayin/releases/latest?_=${Date.now()}`, {
-              headers: {
-                'User-Agent': 'Swayin',
-                'Accept': 'application/vnd.github.v3+json',
-                'Cache-Control': 'no-cache, no-store, must-revalidate',
-                'Pragma': 'no-cache',
-                'Expires': '0'
-              }
-            });
-            if (res.ok) {
-              const gh = await res.json();
-              if (gh.body) latestUpdateInfo.releaseNotes = gh.body;
-              if (gh.published_at) latestUpdateInfo.publishedAt = gh.published_at;
-              if (gh.html_url) latestUpdateInfo.htmlUrl = gh.html_url;
-              if (gh.tag_name && !latestUpdateInfo.version) latestUpdateInfo.version = gh.tag_name;
-            }
-          } catch (_) {}
-        }
 
         populateOtaUpdateSheet(latestUpdateInfo);
       });
