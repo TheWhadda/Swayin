@@ -31799,6 +31799,8 @@ html body .favorites-heart-cover svg path {
   gap: 8px 16px;
 }
 #btn-reinstall-channel {
+  position: relative;
+  inset-block-start: 5px;
   min-height: 36px;
   height: auto;
   white-space: normal;
