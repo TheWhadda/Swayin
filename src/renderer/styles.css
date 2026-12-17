@@ -12064,6 +12064,9 @@ body:not(.home-spotify) #sp-home { display: none; }
 .sp-card-details > span {
   display: block;
 }
+.sp-card-details:hover > .sp-card-title {
+  text-decoration: underline;
+}
 #sp-made :is(.sp-card-details, .mix-cover-play):focus-visible {
   outline: 2px solid currentColor !important;
   outline-offset: -2px;
