@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Swayin</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#181818; color:#fafafa; font:15px/1.45 system-ui,sans-serif }
+  main { padding:34px 38px; height:100vh; display:flex; flex-direction:column }
+  strong { color:#bcaaff; font-size:14px }
+  h1 { font-size:29px; letter-spacing:-.7px; margin:14px 0 4px }
+  p { margin:0; color:#bebebe }
+  #cachePath { margin-top:22px; background:#282828; border-radius:10px; padding:14px;
+    max-height:94px; overflow:auto; overflow-wrap:anywhere; user-select:all }
+  #error { color:#ffb5ad; font-size:14px; margin-top:6px }
+  footer { margin-top:auto; display:flex; justify-content:space-between; gap:10px }
+  button { font:inherit; font-weight:600; padding:11px 18px; border:0; border-radius:10px; cursor:pointer }
+  #chooseCache { background:#333; color:white }
+  button:enabled:hover { filter:brightness(1.18) }
+  button:focus-visible { outline:3px solid #bcaaff; outline-offset:3px }
+  button:disabled { opacity:.45; cursor:default }
+</style>
+<main>
+  <strong>Swayin</strong>
+  <h1>Audio cache</h1>
+  <p>Choose where to save tracks from the first play.</p>
+  <div id="cachePath" role="status" tabindex="0"></div>
+  <p id="error" role="alert"></p>
+  <footer>
+    <button id="chooseCache">Choose folder</button>
+    <button id="continueSetup" disabled>Continue</button>
+  </footer>
+</main>
+<script>
+  const ru = new URLSearchParams(location.search).get('lang') === 'ru';
+  const pick = document.querySelector('#chooseCache');
+  const next = document.querySelector('#continueSetup');
+  const folder = document.querySelector('#cachePath');
+  const error = document.querySelector('#error');
+  if (ru) {
+    document.documentElement.lang = 'ru';
+    document.querySelector('h1').textContent = 'Папка для аудиокэша';
+    document.querySelector('p').textContent = 'Куда сохранять треки с первого прослушивания?';
+    next.textContent = 'Продолжить';
+  }
+  async function update(action) {
+    pick.disabled = next.disabled = true;
+    error.textContent = '';
+    try {
+      const result = await window.cacheSetup(action);
+      if (result.starting) return;
+      if (result.error) {
+        error.textContent = result.error;
+      } else {
+        folder.textContent = result.folder || (ru ? 'Папка не выбрана' : 'No folder selected');
+        next.disabled = !result.folder;
+      }
+    } catch {
+      error.textContent = ru ? 'Попробуйте выбрать папку ещё раз.' : 'Try choosing the folder again.';
+    }
+    pick.disabled = false;
+  }
+  pick.textContent = ru ? 'Выбрать папку' : 'Choose folder';
+  pick.onclick = () => update('pick');
+  next.onclick = () => update('confirm');
+  update('current');
+</script>
+</html>

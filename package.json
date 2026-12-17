@@ -1,0 +1,146 @@
+{
+  "name": "swayin",
+  "version": "1.0.0",
+  "main": "src/main/main.js",
+  "bin": {
+    "swayin": "src/main/cli.js"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder",
+    "release": "npm version patch && git push --follow-tags",
+    "release:minor": "npm version minor && git push --follow-tags",
+    "release:major": "npm version major && git push --follow-tags"
+  },
+  "keywords": [],
+  "author": "TheWhadda",
+  "license": "MIT",
+  "description": "Swayin — desktop music player.",
+  "devDependencies": {
+    "electron": "^41.7.1",
+    "electron-builder": "^26.15.3"
+  },
+  "dependencies": {
+    "@braccato/core": "^1.22.0",
+    "@braccato/parsers": "^0.4.3",
+    "cfonts": "^3.3.1",
+    "discord-rpc": "^4.0.1",
+    "electron-updater": "^6.8.9",
+    "hls.js": "^1.7.1",
+    "tone": "^15.1.22"
+  },
+  "productName": "Swayin",
+  "homepage": "https://github.com/TheWhadda/Swayin",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TheWhadda/Swayin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TheWhadda/Swayin/issues"
+  },
+  "build": {
+    "appId": "io.github.thewhadda.swayin",
+    "productName": "Swayin",
+    "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist"
+    },
+    "extraResources": [
+      "LICENSE",
+      "assets/icon.ico"
+    ],
+    "files": [
+      "src/**/*",
+      "!src/**/storage.json*",
+      "!src/**/.env*",
+      "!src/**/*.{enc,rfacc,log,pem,db}",
+      "!src/**/yt-cookies.txt",
+      "assets/**/*",
+      "!assets/devsize/**",
+      "vendor/**/*",
+      "search-text.js",
+      "package.json"
+    ],
+    "win": {
+      "executableName": "Swayin",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "shortcutName": "Swayin",
+      "uninstallDisplayName": "Swayin",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "include": "scripts/windows-installer.nsh",
+      "deleteAppDataOnUninstall": false
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "category": "AudioVideo"
+    },
+    "mac": {
+      "icon": "assets/icon-1024.png",
+      "category": "public.app-category.music",
+      "extendInfo": {
+        "CFBundleIconName": "Swayin"
+      },
+      "extraResources": [
+        {
+          "from": "dist/mac-icon",
+          "to": ".",
+          "filter": [
+            "Assets.car",
+            "Swayin.icns"
+          ]
+        }
+      ],
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "TheWhadda",
+        "repo": "Swayin",
+        "releaseType": "release"
+      }
+    ],
+    "beforePack": "scripts/compile-mac-icon.js",
+    "afterPack": "scripts/after-pack.js"
+  }
+}
