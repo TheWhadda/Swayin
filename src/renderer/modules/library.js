@@ -1,5 +1,22 @@
-
 'use strict';
+
+  function setRowPlayAction(button, pause) {
+    button.classList.toggle('show-pause', pause);
+    const action = pause ? 'Пауза' : 'Воспроизвести';
+    button.setAttribute('aria-label', action + ' — ' + button.dataset.playTitle);
+  }
+
+  function createCoverPlayButton(title, pause = false) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn-row-play';
+    button.dataset.playTitle = title;
+    button.innerHTML = '<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="currentColor">' +
+      '<path class="row-play" d="M7 4.5a1 1 0 0 1 1.5-.86l12 7.5a1 1 0 0 1 0 1.72l-12 7.5A1 1 0 0 1 7 19.5Z"/>' +
+      '<path class="row-pause" d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>';
+    setRowPlayAction(button, pause);
+    return button;
+  }
 
 var backfillAddedAt = window.backfillAddedAt || function(tracks) { return tracks; };
 window.backfillAddedAt = backfillAddedAt;
@@ -7512,10 +7529,14 @@ window.HomeCache = HomeCache;
     });
   }
 
-  function getWaveAvoid() {
+  function getWaveAvoid(previous = []) {
     const skips = getWaveSkips();
     const ids = [];
     const keys = [];
+    for (const track of previous) {
+      if (track?.id) ids.push(String(track.id));
+      if (track?.artist && track.title) keys.push(getTrackNormalizedKey(track.artist, track.title));
+    }
     const artistCounts = {};
     const artistDisplay = {};
 
@@ -8103,7 +8124,9 @@ window.HomeCache = HomeCache;
     state._plannedMixCount = buckets.length;
     if (typeof renderMadeForYou === 'function') renderMadeForYou();
 
-    const generatedMixes = [];
+    // Keep each previous mix until its replacement has enough playable tracks.
+    const generatedMixes = force && cached ? cached.mixes.slice(0, buckets.length) : [];
+    let refreshed = false;
     const usedDayTrackKeys = new Set();
     const usedDayTrackIds = new Set();
 
@@ -8123,7 +8146,8 @@ window.HomeCache = HomeCache;
       const profile = await computeTasteProfile();
       for (let i = 0; i < buckets.length; i++) {
         const bucket = buckets[i];
-        const baseAvoid = typeof getWaveAvoid === 'function' ? getWaveAvoid() : { keys: [], artists: [], ids: [] };
+        const previous = force ? cached?.mixes?.[i]?.tracks : [];
+        const baseAvoid = getWaveAvoid(Array.isArray(previous) ? previous : []);
         const avoidKeys = Array.from(new Set([
           ...(Array.isArray(baseAvoid?.keys) ? baseAvoid.keys : []),
           ...usedDayTrackKeys
@@ -8139,6 +8163,7 @@ window.HomeCache = HomeCache;
           limit: 20,
           clientProfile: profile,
           seeds: bucket.seeds,
+          refresh: force,
           avoid: {
             keys: avoidKeys,
             artists: Array.isArray(baseAvoid?.artists) ? baseAvoid.artists : [],
@@ -8171,14 +8196,15 @@ window.HomeCache = HomeCache;
             if (uniqueMixTracks.length >= 4) {
               const mixSeed = (uniqueMixTracks[0]?.id || '') + (uniqueMixTracks[1]?.id || '') + Date.now().toString(36) + '_' + i;
               const mixId = 'dm_' + today + '_' + (i + 1) + '_' + hashMixSeed(mixSeed);
-              generatedMixes.push({
+              generatedMixes[Math.min(i, generatedMixes.length)] = {
                 id: mixId,
                 title: 'Daily Mix ' + (i + 1),
                 type: 'Daily Mix',
                 isDailyMix: true,
                 artists: bucket.artists,
                 tracks: uniqueMixTracks
-              });
+              };
+              refreshed = true;
               localStorage.setItem(MIX_KEY, JSON.stringify({
                 day: today,
                 mixes: generatedMixes
@@ -8198,7 +8224,7 @@ window.HomeCache = HomeCache;
       state.mixesBusy = false;
       delete state._plannedMixCount;
       if (typeof endBusy === 'function') endBusy('vibe');
-      if (generatedMixes.length > 0) {
+      if (refreshed) {
         state._mixesLastFailedAt = 0;
         localStorage.setItem(MIX_KEY, JSON.stringify({
           day: today,
@@ -8357,7 +8383,7 @@ window.HomeCache = HomeCache;
     };
 
     sec.hidden = false;
-    const waveSig = hasWave ? myWaveCurrentTracks.slice(0, 4).map(t => t?.id || '').join(',') : '';
+    const waveSig = hasWave ? myWaveCurrentTracks.map(t => t?.id || '').join(',') : '';
     const sig = hasWave + '|' + waveSig + '|' + mixes.map(m => m.id + ':' + m.tracks.length).join(',') + '|' + Boolean(state.mixesBusy) + '|' + (state._plannedMixCount || 0);
     if (row._lastHomeSig === sig && row.children.length > 0) return;
     row._lastHomeSig = sig;
@@ -8494,11 +8520,11 @@ window.HomeCache = HomeCache;
       const spMade = document.getElementById('sp-made');
       if (spMade) spMade._lastHomeSig = '';
       state._mixesLastFailedAt = 0;
-      fetchPersonalVibe(true).catch(() => {});
-      if (state.mixesBusy) return;
-      localStorage.removeItem(MIX_KEY);
-      if (window.HomeCache && window.HomeCache.store) delete window.HomeCache.store['daily_mixes'];
-      generateDailyMixes(true);
+      if (btnRegenMixes.disabled) return;
+      btnRegenMixes.disabled = true;
+      Promise.allSettled([fetchPersonalVibe(true), generateDailyMixes(true)]).finally(() => {
+        btnRegenMixes.disabled = false;
+      });
     });
   }
 
