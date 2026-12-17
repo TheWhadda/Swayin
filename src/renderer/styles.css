@@ -8512,7 +8512,7 @@ body.mini .playbar {
   padding: 10px 12px !important;
   box-sizing: border-box !important;
   display: grid !important;
-  grid-template-columns: 42px minmax(0, 1fr) auto auto !important;
+  grid-template-columns: 42px minmax(0, 1fr) auto auto auto !important;
   grid-template-rows: 1fr !important;
   column-gap: 10px !important;
   row-gap: 0 !important;
@@ -8562,7 +8562,6 @@ body.mini .playbar-center {
 }
 
 body.mini #btn-edit-current-track,
-body.mini #btn-picked-dislike,
 body.mini #btn-playbar-more,
 body.mini #btn-playbar-share,
 body.mini #btn-shuffle,
@@ -8677,6 +8676,13 @@ body.mini .playbar-left .track-title {
   box-sizing: border-box !important;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.force-reduced-motion) body.mini #playbar-title {
+    width: max-content !important;
+    mask-image: none !important;
+  }
+}
+
 body.mini .track-artist,
 body.mini .playbar-left .track-artist {
   display: block !important;
@@ -8701,6 +8707,14 @@ body.mini .track-artist .track-source-badge {
 
 body.mini #btn-toggle-fav {
   grid-column: 3 !important;
+}
+
+body.mini #btn-picked-dislike {
+  grid-column: 4 !important;
+}
+
+body.mini #btn-toggle-fav,
+body.mini #btn-picked-dislike {
   grid-row: 1 !important;
   display: inline-flex !important;
   align-items: center !important;
@@ -8723,6 +8737,7 @@ body.mini #btn-toggle-fav {
   cursor: pointer !important;
 }
 
+body.mini #btn-picked-dislike svg,
 body.mini #btn-toggle-fav svg {
   width: 18px !important;
   height: 18px !important;
@@ -8730,6 +8745,7 @@ body.mini #btn-toggle-fav svg {
   stroke-width: 1.8 !important;
 }
 
+body.mini #btn-picked-dislike[aria-pressed="true"],
 body.mini #btn-toggle-fav.active,
 body.mini #btn-toggle-fav.is-fav,
 body.mini #btn-toggle-fav.favorited {
@@ -8743,6 +8759,7 @@ body.mini #btn-toggle-fav.favorited svg {
   stroke: currentColor !important;
 }
 
+body.mini #btn-picked-dislike:enabled:hover,
 body.mini #btn-toggle-fav:hover {
   background: rgba(255, 255, 255, 0.1) !important;
   color: #ffffff !important;
@@ -8759,12 +8776,14 @@ body.mini #btn-mini-player-back {
   cursor: pointer;
 }
 
+body.mini #btn-toggle-fav:focus-visible,
+body.mini #btn-picked-dislike:focus-visible,
 body.mini #btn-mini-player-back:focus-visible {
   outline: 2px solid currentColor !important;
   outline-offset: -2px;
 }
 
-@media (max-width: 320px) {
+@media (max-width: 360px) {
   body.mini .playbar {
     padding-inline: 6px !important;
     column-gap: 3px !important;
@@ -8774,8 +8793,21 @@ body.mini #btn-mini-player-back:focus-visible {
   }
 }
 
+@media (max-width: 340px) {
+  body.mini .playbar {
+    grid-template-columns: 42px minmax(0, 1fr) auto !important;
+  }
+  body.mini #btn-toggle-fav,
+  body.mini #btn-picked-dislike {
+    display: none !important;
+  }
+  body.mini #playbar .playback-controls {
+    grid-column: 3 !important;
+  }
+}
+
 body.mini .playback-controls {
-  grid-column: 4 !important;
+  grid-column: 5 !important;
   grid-row: 1 !important;
   display: flex !important;
   align-items: center !important;

@@ -477,6 +477,14 @@ app.on('browser-window-created', (_,win) => {
               await new Promise(resolve => setTimeout(resolve, 50));
             }
             await new Promise(resolve => requestAnimationFrame(resolve));
+            for (const id of ['btn-toggle-fav', 'btn-picked-dislike']) {
+              const button = document.getElementById(id);
+              const rect = button.getBoundingClientRect();
+              if (innerWidth <= 340 ? rect.width !== 0 :
+                  rect.width < 24 || document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2)?.closest('button') !== button) {
+                throw new Error(id + ' has wrong visibility at ' + innerWidth);
+              }
+            }
             const back = document.getElementById('btn-mini-player-back');
             const r = back.getBoundingClientRect();
             const bar = document.getElementById('playbar');
@@ -490,6 +498,26 @@ app.on('browser-window-created', (_,win) => {
           assert.deepEqual({corners:mini.corners,...ui},{corners:[true,true,true,true],chromeHidden:true,radius:'0px',visible:true},'Mini layout at '+width+'x'+height);
           assert.ok(mini.edges.every(Boolean));
         }
+        await win.webContents.executeJavaScript(`(async () => {
+          const title = document.getElementById('playbar-title');
+          const saved = title.textContent;
+          const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const moving = () => title.getAnimations().some(a => a.effect.getKeyframes().some(k => k.transform));
+          try {
+            title.textContent = 'Long title '.repeat(12);
+            await frame();
+            const motion = !document.documentElement.classList.contains('force-reduced-motion') &&
+              matchMedia('(prefers-reduced-motion: no-preference)').matches;
+            if (moving() !== motion) {
+              throw new Error('Mini title scrolling does not match motion preference');
+            }
+            title.textContent = 'Short';
+            await frame();
+            if (moving()) throw new Error('Short mini title should stay still');
+          } finally {
+            title.textContent = saved;
+          }
+        })()`);
         await win.webContents.executeJavaScript("document.getElementById('btn-mini-player-back').click()");
         const restored = await inspect();
         assert.equal(restored.topmost,false);
