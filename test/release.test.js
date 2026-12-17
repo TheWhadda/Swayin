@@ -43,3 +43,32 @@ test('dev builds use a versioned beta installer and never replace Latest',t=>{
   assert.match(workflow,/refs\/heads\/dev/);
   assert.match(workflow,/--prerelease --latest=false/);
 });
+
+test('Pages includes stable Latest and highest published beta with pinned installer metadata',()=>{
+  const workflow=fs.readFileSync('.github/workflows/release.yml','utf8');
+  assert.match(workflow,/actions\/deploy-pages@/);
+  const {manifests}=require('../scripts/pages-manifests.cjs');
+  const release=(version,extra={})=>({
+    tag_name:'v'+version,prerelease:version.includes('-beta.'),draft:false,
+    assets:[{name:'swayin-'+version+'-win-x64.exe',size:42,digest:'sha256:'+'a'.repeat(64)}],
+    ...extra
+  });
+  const stable=release('1.0.2');
+  const beta=release('1.0.2-beta.10');
+  const result=manifests(stable,[release('1.0.2-beta.11',{draft:true}),release('1.0.2-beta.9'),stable,beta]);
+  assert.equal(result.main.tag_name,stable.tag_name);
+  assert.equal(result.beta.tag_name,beta.tag_name);
+  assert.equal(result.beta.prerelease,true);
+  assert.deepEqual(result.beta.assets,beta.assets);
+  assert.throws(()=>manifests(stable,[stable]));
+  assert.throws(()=>manifests(beta,[beta]));
+  beta.assets[0].digest='';
+  assert.throws(()=>manifests(stable,[beta]));
+});
+
+test('Pages recovery needs no release metadata and cannot start a Windows build',()=>{
+  const workflow=fs.readFileSync('.github/workflows/release.yml','utf8');
+  assert.doesNotMatch(workflow,/required: true/);
+  assert.match(workflow,/if: github.event_name == 'workflow_dispatch' && !inputs.pages_only/);
+  assert.match(workflow,/Validate release metadata/);
+});

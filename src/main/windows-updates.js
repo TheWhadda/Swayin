@@ -79,33 +79,24 @@ async function fromWeb(request, installed) {
   return selectRelease({tag_name:tag,assets:[{name,digest,size}]},installed);
 }
 
-async function latestBeta(request, installed) {
-  const response = await request('https://api.github.com/repos/'+repo+'/releases?per_page=100',
-    {cache:'no-store',signal:timeout()});
-  if (!response.ok) throw new Error('Beta feed unavailable');
-  let latest;
-  for (const release of await response.json()) {
-    const version = betaVersion(release.tag_name);
-    if (!release.draft && release.prerelease === true && version &&
-        (!latest || newer(version, betaVersion(latest.tag_name)))) latest = release;
-  }
-  if (!latest) throw new Error('No beta published');
-  return selectRelease(latest, installed, true);
-}
-
-async function latestRelease(request, installed) {
+async function latestRelease(request, installed, channel) {
+  const beta = channel === 'beta';
   let release;
   try {
-    const response = await request(releases+'/latest/download/latest.json',
-      {cache:'no-store',signal:timeout()});
+    const response = await request('https://thewhadda.github.io/Swayin/'+channel+'.json',
+      {cache:'no-store',signal:timeout(),redirect:'error'});
     if (response.ok) release = await response.json();
   } catch {
-    // Older releases may have no manifest or return an HTML error page.
+    // Only main has a stable release page to fall back to.
   }
-  if (typeof release?.tag_name !== 'string' || !stableVersion(release.tag_name)) {
+  if (beta) {
+    if (!betaVersion(release?.tag_name) || release.prerelease !== true || release.draft) {
+      throw new Error('Invalid beta manifest');
+    }
+  } else if (!stableVersion(release?.tag_name)) {
     return fromWeb(request, installed);
   }
-  return selectRelease(release, installed);
+  return selectRelease(release, installed, beta);
 }
 
 async function valid(file, update) {
@@ -165,7 +156,7 @@ function createChecks({app, getWindow, request, spawn, runtime}) {
   async function check(manual) {
     if (installing) return 'installing';
     if (!fs.existsSync(path.join(path.dirname(launcher),'Uninstall Swayin.exe'))) return 'unpacked';
-    const update = await (getChannel() === 'beta' ? latestBeta : latestRelease)(request, app.getVersion());
+    const update = await latestRelease(request, app.getVersion(), getChannel());
     if (!update) return 'current';
     if (!manual && postponed === update.version) return 'later';
     if (!fs.existsSync(launcher)) throw new Error('Missing launcher');

@@ -113,7 +113,8 @@ test('unpacked builds cannot update another installation',async t=>{
 });
 
 const releases = 'https://github.com/TheWhadda/Swayin/releases';
-const manifest = releases+'/latest/download/latest.json';
+const manifest = 'https://thewhadda.github.io/Swayin/main.json';
+const betaManifest = 'https://thewhadda.github.io/Swayin/beta.json';
 
 test('automatic and manual checks use only the static manifest and pinned installer',async t=>{
   const urls=[];
@@ -191,9 +192,9 @@ test('beta persists, uses only published beta assets and allows return to main',
   const version='1.3.0-beta.12';
   const name='swayin-'+version+'-win-x64.exe';
   const f=setup(t,async (url,opts,original)=>{
-    if(url==='https://api.github.com/repos/TheWhadda/Swayin/releases?per_page=100') {
+    if(url===betaManifest) {
       const beta={tag_name:'v'+version,prerelease:true,draft:false,assets:[{name,digest,size:bytes.length}]};
-      return Response.json([f.release,{...beta,draft:true,tag_name:'v1.4.0-beta.1'},beta]);
+      return Response.json(beta);
     }
     if(url===releases+'/download/v'+version+'/'+name) {
       f.events.push('beta');
@@ -221,4 +222,25 @@ test('beta persists, uses only published beta assets and allows return to main',
   assert.equal((await f.manual()).status,'later');
   assert.deepEqual(f.events,['beta','ask','download','ask']);
   assert.equal(crypto.createHash('sha256').update(fs.readFileSync(pending)).digest('hex'),f.hash);
+});
+
+test('broken beta manifests never fall through to main or the API',async t=>{
+  const urls=[];
+  let response;
+  const f=setup(t,async url=>{urls.push(url);return response;});
+  f.handlers['set-update-channel'](null,'beta');
+  for(response of [new Response(null,{status:404}),new Response('{'),Response.json(f.release),
+    Response.json({...f.release,tag_name:'v1.3.0-beta.1',prerelease:true,assets:[]})]) {
+    assert.equal((await f.manual()).status,'error');
+  }
+  assert.deepEqual(urls,Array(4).fill(betaManifest));
+  assert.deepEqual(f.events,[]);
+});
+
+test('all Swayin update paths avoid GitHub API calls',()=>{
+  for(const file of ['src/main/windows-updates.js','src/main/updater.js','src/renderer/modules/utils.js']) {
+    const source=fs.readFileSync(file,'utf8');
+    assert.equal(source.includes('api.github.com'),false,file);
+    assert.ok(source.includes('https://thewhadda.github.io/Swayin/'),file);
+  }
 });
