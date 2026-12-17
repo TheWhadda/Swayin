@@ -31442,8 +31442,8 @@ html body #playbar :is(#btn-shuffle, #btn-repeat).active :is(svg, path, line, po
 html body #playbar :is(#btn-shuffle, #btn-repeat).active::after {
   background: var(--control-accent, var(--md-sys-color-primary)) !important;
 }
-html body #sidebar .liked-grad svg,
-html body #sidebar .liked-grad svg path,
+html body #sidebar .liked-grad > svg,
+html body #sidebar .liked-grad > svg path,
 html body #sidebar #nav-favorites svg path,
 html body .favorites-heart-cover svg path {
   color: #ff4056 !important;
