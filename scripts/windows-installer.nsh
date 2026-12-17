@@ -33,7 +33,17 @@
   ${EndIf}
 !macroend
 
+!macro customUnInstall
+  ReadRegStr $0 SHCTX "Software\Classes\swayin\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\swayin"
+  ${EndIf}
+!macroend
+
 !macro customInstall
+  WriteRegStr SHCTX "Software\Classes\swayin" "" "URL:Swayin"
+  WriteRegStr SHCTX "Software\Classes\swayin" "URL Protocol" ""
+  WriteRegStr SHCTX "Software\Classes\swayin\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
   ${If} ${Silent}
   ${AndIf} ${isUpdated}
     Delete "$PLUGINSDIR\updating"

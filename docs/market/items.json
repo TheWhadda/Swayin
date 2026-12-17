@@ -1,0 +1,22 @@
+[
+  {
+    "id": "winter-sky",
+    "type": "theme",
+    "name": "Winter Sky",
+    "author": "Swayin",
+    "description": "Midnight blue surfaces, a soft aurora and icy mint controls.",
+    "version": "1.0.0",
+    "cover_url": "winter.png",
+    "download_url": "winter.css"
+  },
+  {
+    "id": "track-notice",
+    "type": "plugin",
+    "name": "Track notice",
+    "author": "Swayin",
+    "description": "See the title and artist when the next track starts.",
+    "version": "1.0.0",
+    "cover_url": "notice.png",
+    "download_url": "track-notice.js"
+  }
+]

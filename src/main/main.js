@@ -173,8 +173,29 @@ function runGUI(allowMulti, setupWindow) {
 
   let mainWindow = null;
   let youtubePlaybackWindow = null;
-  app.on('second-instance', () => {
+  let pendingSearch = sharedSearch(process.argv);
+  let shareReady = false;
+  function sharedSearch(args) {
+    const link = args.find(arg => arg.startsWith('swayin://share?'));
+    if (!link) return '';
+    const query = new URL(link).searchParams.get('q');
+    return query?.trim().slice(0, 256) || '';
+  }
+  ipcMain.on('share-ready', event => {
+    if (event.sender !== mainWindow?.webContents) return;
+    shareReady = true;
+    if (pendingSearch) {
+      event.reply('share-search', pendingSearch);
+      pendingSearch = '';
+    }
+  });
+  app.on('second-instance', (_, args) => {
     if (allowMulti) return;
+    const search = sharedSearch(args);
+    if (search) {
+      if (!mainWindow || mainWindow.isDestroyed() || !shareReady) pendingSearch = search;
+      else mainWindow.webContents.send('share-search', search);
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
@@ -685,6 +706,9 @@ function runGUI(allowMulti, setupWindow) {
       });
     }
 
+    mainWindow.webContents.on('did-start-navigation', (_, url, inPlace, mainFrame) => {
+      if (mainFrame && !inPlace) shareReady = false;
+    });
     mainWindow.loadFile(path.join(__dirname, '../renderer', firstRun ? 'welcome.html' : 'index.html'));
     if (firstRun) {
       ipcMain.removeAllListeners('welcome-finish');

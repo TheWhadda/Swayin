@@ -1,0 +1,74 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+  color: #faf9ff;
+  background: #101015;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100svh;
+  background: radial-gradient(ellipse at 18% 55%, #3b3658, transparent 62%);
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+header, main {
+  width: min(90%, 1080px);
+  margin: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+header { padding: 28px 0; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 700; letter-spacing: -.05em; }
+main { gap: 7%; padding: 40px 0 90px; }
+#art {
+  width: 44%;
+  aspect-ratio: 1;
+  background: url(../swayin.svg) center/46% no-repeat, repeating-radial-gradient(#24212f 0 3px,#292535 4px 5px);
+  border-radius: 6%;
+  box-shadow: 0 26px 56px #08071870;
+  overflow: hidden;
+}
+#cover { width: 100%; height: 100%; object-fit: cover; }
+section { width: 49%; overflow-wrap: anywhere; }
+h1 { margin: 12px 0; font-size: clamp(32px, 5vw, 72px); letter-spacing: -.055em; line-height: 1.04; }
+p { margin: 0; color: #c4bfd4; }
+#artist { font-size: 1.35rem; }
+#source { font-size: .85rem; letter-spacing: .08em; text-transform: uppercase; }
+#feedback { margin: 12px 0; }
+#original { text-decoration: underline; text-underline-offset: 4px; color: #cdc7ff; }
+#player { margin: 24px 0; }
+audio, iframe { width: 100%; border: none; display: block; }
+iframe { border-radius: 14px; aspect-ratio: 16/9; min-height: 200px; }
+.actions { display: flex; gap: 10px; flex-wrap: wrap; }
+a { color: inherit; text-decoration: none; }
+button, .primary {
+  border-radius: 28px;
+  font: inherit;
+  font-weight: 600;
+  padding: 12px 22px;
+  border: 1px solid #ffffff40;
+  background: #ffffff10;
+  color: inherit;
+  cursor: pointer;
+}
+.primary { background: #d3cbff; color: #1c1535; }
+:focus-visible { outline: 3px solid #78f3eb; outline-offset: 4px; }
+a:hover { text-decoration: underline; }
+button:hover { background: #ffffff20; }
+#transport { margin: -10px 0 18px; }
+#transport button { font-size: .88rem; padding: 6px 12px; }
+button[aria-pressed="true"] { color: #141322; background: #98efdb; }
+details { margin-top: 16px; }
+summary { cursor: pointer; }
+input, select { margin: 10px 0; padding: 8px; max-width: 100%; font: inherit; }
+#queue a { display: block; padding: 7px 0; }
+#queue [aria-current] { color: #bdb1ff; }
+@media (max-width: 720px) {
+  header { padding: 16px 0; }
+  main { flex-direction: column; padding: 14px 0 38px; gap: 28px; }
+  #art { width: min(78vw, 350px); }
+  section { width: min(100%, 440px); }
+  .actions > * { padding: 12px 15px; }
+}

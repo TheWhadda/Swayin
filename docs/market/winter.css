@@ -1,0 +1,19 @@
+/* Winter Sky */
+:root, body {
+  --md-sys-color-primary: #99f5de !important;
+  --md-sys-color-on-primary: #063e3e !important;
+  --md-sys-color-primary-container: #205459 !important;
+  --md-sys-color-on-primary-container: #c9fcf5 !important;
+  --md-sys-color-background: #0c1932 !important;
+  --md-sys-color-background-solid: #0c1932 !important;
+  --md-sys-color-surface: #10233b !important;
+  --md-sys-color-surface-container: #172f49 !important;
+  --md-sys-color-surface-container-high: #1c3e58 !important;
+  --md-sys-color-on-background: #f0f8ff !important;
+  --md-sys-color-on-surface: #f0f8ff !important;
+  --md-sys-color-on-surface-variant: #bdd9eb !important;
+}
+body {
+  background: radial-gradient(ellipse at 75% -20%, #21646d, transparent 56%),
+              radial-gradient(ellipse at 0% 80%, #302654, transparent 65%), #0c1932 !important;
+}

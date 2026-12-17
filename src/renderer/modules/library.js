@@ -852,35 +852,60 @@ window.HomeCache = HomeCache;
     return t;
   }
   function buildSwayinShareUrl(track, directStream = '', resolvedUrl = '', maxLen = 0) {
-    if (!track) return 'https://riff.hs.vc/share/';
+    const page = new URL('https://thewhadda.github.io/Swayin/share/');
+    if (!track) return page.href;
     applyTrackRenames(track);
-    const isHttpUrl = (u) => typeof u === 'string' && (u.startsWith('http://') || u.startsWith('https://')) && !u.includes('127.0.0.1');
-    const title = track.title || 'Untitled';
-    const artist = track.artist || '';
-    const fallbackYt = (track.id && track.platform !== 'soundcloud' && track.platform !== 'local') ? ('https://www.youtube.com/watch?v=' + track.id) : '';
-    const trackUrl = resolvedUrl || (isHttpUrl(track.url) ? track.url : fallbackYt);
-    const customArt = typeof getTrackArt === 'function' ? getTrackArt(track) : null;
-    const rawThumb = (customArt && isHttpUrl(customArt.cover))
-      ? customArt.cover
-      : (track.thumbnail || track.cover || (typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(track) : '') || '');
-    const params = new URLSearchParams();
+    function publicLink(value) {
+      if (!value) return '';
+      try {
+        const url = new URL(value);
+        if (url.username || url.password) return '';
+        if (url.protocol === 'http:') url.protocol = 'https:';
+        if (url.protocol !== 'https:') return '';
+        if (/^(localhost|127\.|0\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[)/i.test(url.hostname)) return '';
+        return url.href;
+      } catch { return ''; }
+    }
+    const params = page.searchParams;
     params.set('t', 'music');
-    if (title) params.set('n', title);
-    if (artist) params.set('a', artist);
-    if (isHttpUrl(trackUrl)) params.set('url', trackUrl);
-    if (directStream && isHttpUrl(directStream) && !directStream.includes('.m3u8')) params.set('stream', directStream);
-    if (isHttpUrl(rawThumb)) params.set('img', rawThumb);
-    if (track.duration) params.set('dur', String(Math.round(Number(track.duration))));
-    let full = 'https://riff.hs.vc/share/?' + params.toString();
-    if (maxLen > 0 && full.length > maxLen) {
-      params.delete('stream');
-      full = 'https://riff.hs.vc/share/?' + params.toString();
+    const customArt = typeof getTrackArt === 'function' && getTrackArt(track);
+    const art = publicLink(customArt?.cover) || publicLink(track.thumbnail || track.cover) ||
+      (typeof getTrackThumbUrl === 'function' && publicLink(getTrackThumbUrl(track)));
+    if (track.platform !== 'local') {
+      const source = publicLink(resolvedUrl) || publicLink(track.url);
+      if (source) params.set('url', source);
+      else if (track.platform !== 'soundcloud' && /^[\w-]{11}$/.test(track.id)) {
+        params.set('url', 'https://www.youtube.com/watch?v=' + track.id);
+      }
+      const stream = publicLink(directStream);
+      if (stream && !stream.includes('.m3u8')) params.set('stream', stream);
     }
-    if (maxLen > 0 && full.length > maxLen) {
-      params.delete('img');
-      full = 'https://riff.hs.vc/share/?' + params.toString();
+    if (art) params.set('img', art);
+    if (track.duration > 0) params.set('dur', String(Math.round(track.duration)));
+    params.set('n', track.title || 'Untitled');
+    if (track.artist) params.set('a', track.artist);
+    if (maxLen) {
+      for (const key of ['stream', 'img', 'dur']) {
+        if (page.href.length <= maxLen) break;
+        params.delete(key);
+      }
+      if ((params.get('url') || '').length > maxLen - 150) params.delete('url');
+      for (const key of ['a', 'n']) {
+        if (page.href.length <= maxLen) break;
+        const chars = Array.from(params.get(key) || '');
+        params.delete(key);
+        for (const char of chars) {
+          const prev = params.get(key) || '';
+          params.set(key, prev + char);
+          if (page.href.length > maxLen) {
+            if (prev) params.set(key, prev);
+            else params.delete(key);
+            break;
+          }
+        }
+      }
     }
-    return maxLen > 0 ? full.slice(0, maxLen) : full;
+    return page.href;
   }
 
   var crossfadeTriggered = false;

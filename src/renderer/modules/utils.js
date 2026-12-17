@@ -1190,16 +1190,11 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     const port = state.serverPort || 38472;
     try {
       const streamInfoUrl = `http://127.0.0.1:${port}/api/stream-info?url=${encodeURIComponent(track.url || '')}&id=${encodeURIComponent(track.id || '')}&platform=${encodeURIComponent(track.platform || state.platform || 'youtube')}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&forShare=1`;
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 4500);
-      const response = await fetch(streamInfoUrl, { signal: ctrl.signal });
-      clearTimeout(timer);
+      const response = await fetch(streamInfoUrl, { signal: AbortSignal.timeout(4500) });
       const data = await response.json();
-      if (data && data.success && data.streamUrl && !data.streamUrl.includes('.m3u8')) {
-        return data.streamUrl;
-      }
+      if (data?.success) return data;
     } catch (_) {}
-    return '';
+    return {};
   }
   async function executeCopyShareLink(track) {
     if (isShareInProgress) return;
@@ -1210,11 +1205,9 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     isShareInProgress = true;
     const hideSpinner = showShareSpinnerToast();
     try {
-      let directStream = '';
-      if ((track.url || track.id) && track.platform !== 'local') {
-        directStream = await resolveFullTrackStreamForShare(track);
-      }
-      const shareUrl = buildSwayinShareUrl(track, directStream, '', 0);
+      const resolved = (track.url || track.id) && track.platform !== 'local'
+        ? await resolveFullTrackStreamForShare(track) : {};
+      const shareUrl = buildSwayinShareUrl(track, resolved.streamUrl, resolved.shareWebUrl);
       await navigator.clipboard.writeText(shareUrl);
       showToast('Share link copied to clipboard!', 'success');
     } catch (e) {

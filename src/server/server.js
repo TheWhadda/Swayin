@@ -4804,7 +4804,7 @@ async function fetchYandexRussiaChart() {
   return dedupeTrendingTracks(tracks);
 }
 
-const SWAYIN_CHART_URL = 'https://raw.githubusercontent.com/rootscripts/riffchart/main/index.json';
+const SWAYIN_CHART_URL = 'https://raw.githubusercontent.com/TheWhadda/Swayin/main/docs/chart.json';
 const githubChartTrackCache = new Map();
 let githubChartCache = { ts: 0, updatedAt: '', tracks: [] };
 let githubChartInFlight = null;
