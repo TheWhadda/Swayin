@@ -9310,6 +9310,38 @@ function bindCoverHoldZoom(wrapEl) {
     }
   }
 
+  function initMiniTitle(title) {
+    const viewport = title.parentElement;
+    let animation;
+    let previousText;
+    let previousDistance;
+
+    function update() {
+      const distance = document.body.classList.contains('mini')
+        ? Math.max(0, title.offsetWidth - viewport.clientWidth) : 0;
+      if (distance === previousDistance && previousText === title.textContent) return;
+      previousText = title.textContent;
+      previousDistance = distance;
+      animation?.cancel();
+      if (!distance) return;
+
+      // Travel at 30 px/s with a pause at each end.
+      const duration = distance / 30 + 1.5;
+      const pause = 0.75 / duration;
+      animation = title.animate([
+        { transform: 'translateX(0)', offset: pause },
+        { transform: 'translateX(-' + distance + 'px)', offset: 1 - pause },
+        { transform: 'translateX(-' + distance + 'px)', offset: 1 }
+      ], { duration: duration * 1000, iterations: Infinity, direction: 'alternate' });
+    }
+
+    const resize = new ResizeObserver(update);
+    resize.observe(viewport);
+    resize.observe(title);
+    new MutationObserver(update).observe(title, { childList: true });
+  }
+  initMiniTitle(document.getElementById('playbar-title'));
+
   function applyMiniLayout(isMini) {
     document.documentElement.classList.toggle('mini', isMini);
     document.body.classList.toggle('mini', isMini);
