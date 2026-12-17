@@ -1319,10 +1319,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path fill="currentColor" d="M6.5 13C8.62132 13 9.68181 13.0002 10.3408 13.6592C10.9998 14.3182 11 15.3787 11 17.5C11 19.6213 10.9998 20.6818 10.3408 21.3408C9.68181 21.9998 8.62132 22 6.5 22C4.37868 22 3.31819 21.9998 2.65918 21.3408C2.00017 20.6818 2 19.6213 2 17.5C2 15.3787 2.00017 14.3182 2.65918 13.6592C3.31819 13.0002 4.37868 13 6.5 13Z"/><path fill="currentColor" d="M17.5 13C19.6213 13 20.6818 13.0002 21.3408 13.6592C21.9998 14.3182 22 15.3787 22 17.5C22 19.6213 21.9998 20.6818 21.3408 21.3408C20.6818 21.9998 19.6213 22 17.5 22C15.3787 22 14.3182 21.9998 13.6592 21.3408C13.0002 20.6818 13 19.6213 13 17.5C13 15.3787 13.0002 14.3182 13.6592 13.6592C14.3182 13.0002 15.3787 13 17.5 13Z"/><path fill="currentColor" d="M6.5 2C8.62132 2 9.68181 2.00017 10.3408 2.65918C10.9998 3.31819 11 4.37868 11 6.5C11 8.62132 10.9998 9.68181 10.3408 10.3408C9.68181 10.9998 8.62132 11 6.5 11C4.37868 11 3.31819 10.9998 2.65918 10.3408C2.00017 9.68181 2 8.62132 2 6.5C2 4.37868 2.00017 3.31819 2.65918 2.65918C3.31819 2.00017 4.37868 2 6.5 2Z"/><path fill="currentColor" d="M17.5 2C19.6213 2 20.6818 2.00017 21.3408 2.65918C21.9998 3.31819 22 4.37868 22 6.5C22 8.62132 21.9998 9.68181 21.3408 10.3408C20.6818 10.9998 19.6213 11 17.5 11C15.3787 11 14.3182 10.9998 13.6592 10.3408C13.0002 9.68181 13 8.62132 13 6.5C13 4.37868 13.0002 3.31819 13.6592 2.65918C14.3182 2.00017 15.3787 2 17.5 2Z"/></svg>
                 <span data-i18n>Plugins</span>
               </button>
-              <button class="settings-nav-btn" data-cat="marketplace">
-                <svg class="mkt-swayin-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"></svg>
-                <span data-i18n>Marketplace</span>
-              </button>
               <div style="flex: 1 1 auto; min-height: 12px;"></div>
               <button class="settings-nav-btn settings-account-nav-btn" data-cat="account" id="settings-nav-account" type="button" data-basic>
                 <img id="settings-nav-avatar" class="settings-nav-avatar" src="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='32' fill='%232b2d31'/%3E%3Ccircle cx='32' cy='24' r='11' fill='%23949ba4'/%3E%3Cpath d='M12 56c0-11 9-18 20-18s20 7 20 18' fill='%23949ba4'/%3E%3C/svg%3E" alt="" draggable="false" />
@@ -1944,23 +1940,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
               <div class="settings-section" data-cat="plugins">
                 <div class="ct-head"><div><div class="settings-section-title">Plugins</div><div class="setting-hint"><span class="plugins-warn">Plugins are JavaScript files with full access to Swayin.</span> Only add plugins you trust. They live in the plugins folder: delete a file and the plugin is gone. Ctrl+Shift+R turns every plugin off.</div></div><div class="ct-actions"><button class="btn-outline-pill" id="btn-plugins-folder">Open folder</button><button class="btn-outline-pill" id="btn-plugins-reload">Reload list</button><button class="btn-pill-primary" id="btn-add-plugin">Add</button></div></div>
                 <div class="ct-list m3-group" id="plugins-list"></div>
-              </div>
-
-              <div class="settings-section cat-hidden" data-cat="marketplace">
-                <div class="mkt-view">
-                  <div class="mkt-header">
-                    <div class="mkt-title-group">
-                      <span class="mkt-title-icon" aria-hidden="true"></span>
-                      <h2 class="mkt-title" data-i18n>Marketplace</h2>
-                    </div>
-                    <div class="mkt-tabs" id="mkt-tabs" data-active="themes" role="tablist">
-                      <div class="mkt-tab-pill" id="mkt-tab-pill"></div>
-                      <button type="button" class="mkt-tab active" data-mkt-tab="themes" role="tab" aria-selected="true" data-i18n>Themes</button>
-                      <button type="button" class="mkt-tab" data-mkt-tab="plugins" role="tab" aria-selected="false" data-i18n>Plugins</button>
-                    </div>
-                  </div>
-                  <div class="mkt-grid" id="mkt-grid"></div>
-                </div>
               </div>
 
               <div class="settings-section cat-hidden" data-cat="account" id="settings-section-account">
@@ -5236,12 +5215,6 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     <div class="i18n-shape-box" style="display:flex;align-items:center;justify-content:center;">
       <svg class="swayin-g-spinner lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" pathLength="100" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
     </div>
-  </div>
-
-  <div class="mkt-undo-bar hidden" id="mkt-undo-bar" role="status" aria-live="polite">
-    <span class="mkt-undo-text" id="mkt-undo-text"></span>
-    <button type="button" class="mkt-undo-btn" id="mkt-undo-btn" data-i18n>Undo</button>
-    <div class="mkt-undo-track"><div class="mkt-undo-fill" id="mkt-undo-fill"></div></div>
   </div>
 
   <div class="toast-container" id="toast-container"></div>
