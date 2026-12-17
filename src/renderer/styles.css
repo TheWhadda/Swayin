@@ -1513,8 +1513,8 @@ body.perf .my-wave-ambient-light {
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  background: var(--md-sys-color-primary);
-  color: var(--md-sys-color-on-primary);
+  background: rgb(0 0 0 / 60%);
+  color: white;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1932,8 +1932,7 @@ body.classic-track-rows .track-row:not(.is-dragging).pressed {
 }
 
 .mix-cover-play:hover {
-  background-color: white;
-  color: black;
+  background-color: rgb(0 0 0 / 85%);
 }
 
 .sp-card-cover > .mix-cover-play > svg {
