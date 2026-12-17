@@ -798,33 +798,114 @@ window.HomeCache = HomeCache;
     return {unique, duplicates};
   }
 
+  function favoriteArtistName(value) {
+    return normalizeFavoriteText(value).normalize('NFKC')
+      .replace(/\s+[-–—]\s+topic$/, '')
+      .replace(/\s+(?:feat|ft)\.?\s+/g, ',')
+      .replace(/\s*([,&;])\s*/g, '$1')
+      .replace(/(?:^|(?<=[,;& ]))(?:\p{L}\.){2,}\p{L}?(?=$|[,;& ])/gu, initials => initials.replaceAll('.', ''));
+  }
+
+  function sameArtistSpelling(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const cyrillic = /[а-яёіїєґ]/;
+    const romanize = name => name.replace(/[а-яёіїєґ]/g, c => CYR[c]);
+    if (romanize(a) === romanize(b)) return true;
+    // Pronunciation variants apply only across scripts.
+    if (cyrillic.test(a) === cyrillic.test(b)) return false;
+    const [native, foreign] = cyrillic.test(a) ? [a,b] : [b,a];
+    const translit = romanize(native.replace(/ьо/g, 'jo'));
+    const latin = foreign.normalize('NFD').replace(/\p{M}/gu, '');
+    if (translit === latin) return true;
+    const phonetic = latin.replace(/kh/g, 'h').replace(/shch/g, 'sch')
+      .replace(/ck/g, 'k').replace(/x+/g, 'ks').replace(/y(?=\b|[bcdfghjklmnpqrstvwxz])/g, 'i');
+    if (translit === phonetic) return true;
+    // English short u between consonants is often written as а in Russian.
+    return latin.length >= 5 && translit === phonetic.replace(/([bcdfghjklmnpqrstvwxz])u(?=[bcdfghjklmnpqrstvwxz])/g, '$1a');
+  }
+
+  function sameArtistCredits(left, right) {
+    const credits = left.split(/([,;&])/);
+    const other = right.split(/([,;&])/);
+    return credits.length === other.length && credits.every((name,i) => sameArtistSpelling(name, other[i]));
+  }
+
+  function favoriteArtistId(track) {
+    return track.platform && track.artistId ? track.platform + ':' + track.artistId : '';
+  }
+
+  function sameFavoriteArtist(a, b) {
+    const left = favoriteArtistName(a.artist);
+    const right = favoriteArtistName(b.artist);
+    if (!left || !right || left === 'unknown artist' || right === 'unknown artist') return false;
+    const id = favoriteArtistId(a);
+    if (id && a.platform === b.platform && b.artistId) {
+      if (id !== favoriteArtistId(b)) return false;
+      if (!/[,;&]/.test(left + right)) return true;
+    }
+    if (a.spotifyId && a.spotifyId === b.spotifyId) return true;
+    const x = a._sourceMeta, y = b._sourceMeta;
+    if (x?.id && x.id === y?.id && x.platform && x.platform === y.platform) return true;
+    return sameArtistCredits(left, right);
+  }
+
   function favoriteRecordingKey(track) {
     const seconds = Math.round(Number(track.duration));
     if (!Number.isFinite(seconds) || seconds <= 0 || hasManualRecording(track)) return '';
     const title = normalizeFavoriteText(track.title);
-    const artist = normalizeFavoriteText(track.artist);
-    if (!title || !artist || artist === 'unknown artist') return '';
-    // Keep version labels intact. The catalogue also uses Husky for Хаски.
-    const latin = artist.replace(/[а-яёіїєґ]/g, c => CYR[c]);
-    if (!latin) return '';
-    return JSON.stringify([title, latin === 'husky' ? 'haski' : latin, seconds]);
+    return title ? seconds + ':' + title : '';
   }
 
   function favoriteGroups(tracks) {
+    const membership = new Map();
+    const buckets = Map.groupBy(tracks, track => favoriteRecordingKey(track) || track);
+    for (const bucket of buckets.values()) {
+      if (bucket.length < 2) continue;
+      // Resolve ambiguous spellings in a stable order, independent of drag order.
+      const candidates = [];
+      const ordered = bucket.length === 2 ? bucket : bucket.toSorted((a, b) => {
+        const left = favoriteArtistName(a.artist) + ':' + favoriteArtistId(a);
+        const right = favoriteArtistName(b.artist) + ':' + favoriteArtistId(b);
+        return left < right ? 1 : left > right ? -1 : 0;
+      });
+      for (const track of ordered) {
+        // A third spelling must not bridge two incompatible artists.
+        let match = candidates.find(group => group.every(item => sameFavoriteArtist(item, track)));
+        if (!match) {
+          match = [];
+          candidates.push(match);
+        }
+        match.push(track);
+        membership.set(track, match);
+      }
+    }
+    // Preserve the first saved source as the visible and playable representative.
     const groups = new Map();
-    for (const sources of Map.groupBy(tracks, track => favoriteRecordingKey(track) || track).values()) {
+    for (const sources of Map.groupBy(tracks, track => membership.get(track) || track).values()) {
       groups.set(sources[0], sources);
     }
     return groups;
   }
 
+  function findFavoriteGroup(groups, track) {
+    if (!track) return null;
+    if (groups.has(track)) return groups.get(track);
+    let match = null;
+    for (const sources of groups.values()) {
+      if (sources.some(item => isSameTrack(item, track))) return sources;
+      if (!match && sources.every(item => isSameFavoriteTrack(item, track))) match = sources;
+    }
+    return match;
+  }
+
   function isSameFavoriteTrack(a, b) {
     if (!a || !b) return false;
     if (isSameTrack(a, b)) return true;
-    if (a.id && b.id && String(a.id) === String(b.id)) return true;
+    if ((!a.platform || !b.platform) && a.id && b.id && String(a.id) === String(b.id)) return true;
     if (a.title !== b.title && normalizeFavoriteText(a.title) !== normalizeFavoriteText(b.title)) return false;
     const key = favoriteRecordingKey(a);
-    return Boolean(key && key === favoriteRecordingKey(b));
+    return Boolean(key && key === favoriteRecordingKey(b) && sameFavoriteArtist(a,b));
   }
 
   function getTrackTrims() { return safeJson('swayin_track_trims', {}); }
@@ -1384,7 +1465,11 @@ window.HomeCache = HomeCache;
 
   function isTrackFavorited(track) {
     if (!track) return false;
-    return (state.favorites || []).some(f => isSameFavoriteTrack(f, track));
+    const favorites = state.favorites || [];
+    if (favorites.includes(track)) return true;
+    const key = favoriteRecordingKey(track);
+    const candidates = favorites.filter(item => isSameTrack(item, track) || (key && favoriteRecordingKey(item) === key));
+    return Boolean(findFavoriteGroup(favoriteGroups(candidates), track));
   }
 
   function toggleFavorite(track) {
@@ -1626,14 +1711,14 @@ window.HomeCache = HomeCache;
     if (!targetRow || !targetRow.isConnected) {
       const canId = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '') || track.id;
       el.favoritesTracksList.querySelectorAll('.track-row').forEach(r => {
-        if (!targetRow && ((r._trackData && isSameFavoriteTrack(r._trackData, track)) || (canId && r.dataset.canonicalId === canId))) {
+        if (!targetRow && ((r._trackData === track) || (canId && r.dataset.canonicalId === canId))) {
           targetRow = r;
         }
       });
     }
 
     const displayed = el.favoritesTracksList._virtualTracks;
-    const index = displayed?.findIndex(item => isSameFavoriteTrack(item, track));
+    const index = displayed?.indexOf(track);
     if (index >= 0) displayed.splice(index, 1);
     updateFavoritesSubtitle([...favoriteGroups(state.favorites).keys()]);
 
@@ -1681,16 +1766,19 @@ window.HomeCache = HomeCache;
   function toggleFavoriteTrack(track, sourceRow = null) {
     if (!track) return;
     repairTikTokTrack(track);
-    const exists = (state.favorites || []).some(f => isSameFavoriteTrack(f, track));
+    const groups = favoriteGroups(state.favorites);
+    const sources = findFavoriteGroup(groups, track);
+    const exists = Boolean(sources);
     const isRemovingCurrentFav = Boolean(
       exists &&
       state.currentTrack &&
-      isSameFavoriteTrack(state.currentTrack, track) &&
+      findFavoriteGroup(groups, state.currentTrack) === sources &&
       (state.currentView === 'favorites' || state.currentTrackContext === 'favorites')
     );
 
     if (exists) {
-      state.favorites = (state.favorites || []).filter(f => !isSameFavoriteTrack(f, track));
+      const removed = new Set(sources);
+      state.favorites = state.favorites.filter(item => !removed.has(item));
     } else {
       state.favorites.unshift(stampAddedAt(track));
     }
@@ -1701,7 +1789,7 @@ window.HomeCache = HomeCache;
     }
     const isFavNow = !exists;
     document.querySelectorAll('.track-row').forEach(r => {
-      if (r._trackData && isSameFavoriteTrack(r._trackData, track)) {
+      if (r._trackData && (exists ? findFavoriteGroup(groups, r._trackData) === sources : isSameFavoriteTrack(r._trackData, track))) {
         const svg = r.querySelector('.btn-row-fav svg');
         if (svg) {
           svg.setAttribute('fill', isFavNow ? 'currentColor' : 'none');
@@ -1714,14 +1802,15 @@ window.HomeCache = HomeCache;
     updateRpSaveButton();
     if (typeof syncTvkSaveButton === 'function') syncTvkSaveButton();
     if (state.currentView === 'favorites') {
-      if (el.favoritesSearchInput?.value.trim() || getTrackSortMode('favorites') !== 'manual' ||
+      const regroup = !exists && [...groups.keys()].some(item => isSameFavoriteTrack(item, track));
+      if (regroup || el.favoritesSearchInput?.value.trim() || getTrackSortMode('favorites') !== 'manual' ||
           el.favoritesTracksList?._virtualTracks?.length > 60) {
         const mainEl = el.mainContent || document.getElementById('main-content') || document.querySelector('.main-content');
         const savedTop = mainEl ? mainEl.scrollTop : 0;
         renderFavoritesView();
         if (mainEl) mainEl.scrollTop = savedTop;
       } else if (exists) {
-        animateRemoveFavoriteTrackRow(track, sourceRow);
+        animateRemoveFavoriteTrackRow(sources[0], sourceRow);
       } else {
         animateAddFavoriteTrackRow(state.favorites[0]);
       }
@@ -1881,6 +1970,25 @@ window.HomeCache = HomeCache;
     }
   }
 
+  function searchFavoriteGroups(groups, query) {
+    if (!query) return [...groups.keys()];
+    const artistQuery = favoriteArtistName(query);
+    const matched = new Set();
+    const artistIds = new Set();
+    for (const [first, sources] of groups) {
+      for (const track of sources) {
+        const name = favoriteArtistName(track.artist);
+        const exact = sameArtistCredits(name, artistQuery);
+        if (exact || track.title?.toLowerCase().includes(query) || track.artist?.toLowerCase().includes(query) ||
+            name.split(/[,;&]/).some(part => sameArtistSpelling(part, artistQuery))) matched.add(first);
+        const id = favoriteArtistId(track);
+        if (exact && id && !/[,;&]/.test(name)) artistIds.add(id);
+      }
+    }
+    return [...groups.keys()].filter(first => matched.has(first) ||
+      groups.get(first).some(track => artistIds.has(favoriteArtistId(track))));
+  }
+
   function renderFavoritesView() {
     document.querySelectorAll('#view-favorites #btn-save-community-playlist, #view-favorites .comm-save-lib-btn').forEach(node => node.remove());
     const query = el.favoritesSearchInput ? el.favoritesSearchInput.value.trim().toLowerCase() : '';
@@ -1892,9 +2000,7 @@ window.HomeCache = HomeCache;
     }
     const groups = favoriteGroups(state.favorites);
     const favorites = [...groups.keys()];
-    const matches = query ? favorites.filter(track => groups.get(track).some(t =>
-      t.title?.toLowerCase().includes(query) || t.artist?.toLowerCase().includes(query)
-    )) : favorites;
+    const matches = searchFavoriteGroups(groups, query);
     const filtered = sortTracksFor('favorites', matches);
     const favSortMode = getTrackSortMode('favorites');
     if (el.favoritesSort) {
