@@ -31793,7 +31793,7 @@ html body .favorites-heart-cover svg path {
 #update-channel[hidden], #update-channel [role="status"]:empty { display: none !important; }
 #update-channel .setting-item-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   flex-wrap: wrap;
   gap: 8px 16px;
 }
@@ -31811,15 +31811,29 @@ html body .favorites-heart-cover svg path {
   height: auto;
   white-space: normal;
 }
+#btn-reinstall-channel:enabled {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  cursor: pointer;
+}
+#btn-reinstall-channel:enabled:hover {
+  opacity: 0.9;
+}
+#btn-reinstall-channel:disabled {
+  opacity: 0.5;
+}
 #update-channel [role="radiogroup"] {
   display: flex;
   gap: 16px;
   accent-color: var(--md-sys-color-primary);
 }
+#update-channel-label,
 #update-channel label {
   display: flex;
   align-items: center;
-  gap: 5px;
   min-height: 32px;
+}
+#update-channel label {
+  gap: 5px;
   cursor: pointer;
 }
