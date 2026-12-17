@@ -1,0 +1,60 @@
+name: Windows release
+on:
+  workflow_dispatch:
+    inputs:
+      release_title:
+        description: English release title
+        required: true
+        type: string
+      release_notes:
+        description: English release notes
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run dist -- --win nsis --x64 --publish never
+      - run: node scripts/verify-windows-package.cjs
+      - run: node scripts/write-latest.cjs dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: |
+            dist/swayin-*-win-x64.exe
+            dist/latest.json
+          if-no-files-found: error
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - name: Publish stable Windows build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TITLE: ${{ inputs.release_title }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          files=(swayin-*-win-x64.exe)
+          [[ ${#files[@]} == 1 && ${files[0]} =~ ^swayin-([0-9]+\.[0-9]+\.[0-9]+)-win-x64\.exe$ ]]
+          version="${BASH_REMATCH[1]}"
+          tag="v$version"
+          gh release create "$tag" "${files[0]}" latest.json --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_TITLE" --notes "$RELEASE_NOTES"
