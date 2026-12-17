@@ -1,17 +1,5 @@
-const {app, net} = require('electron');
-const fs = require('node:fs');
-const path = require('node:path');
+const {app} = require('electron');
 const assert = require('node:assert/strict');
-
-const fetch = net.fetch.bind(net);
-net.fetch = (url, options) => {
-  const market = 'https://raw.githubusercontent.com/TheWhadda/Swayin/main/docs/market/';
-  if (String(url).startsWith(market)) {
-    const file = path.join(__dirname, '../docs/market', path.basename(url));
-    return Promise.resolve(new Response(fs.readFileSync(file)));
-  }
-  return fetch(url, options);
-};
 
 app.on('browser-window-created', (_, win) => {
   const page = win.webContents;
@@ -27,15 +15,15 @@ app.on('browser-window-created', (_, win) => {
           }
           throw Error(label);
         }
-        await waitFor(() => window.mktLoad && window.openSwayinRecapStory, 'UI startup');
-        await mktLoad();
-        if (mktState.items.length < 2) throw Error(mktState.error || 'catalog');
-        for (const type of ['themes', 'plugins']) {
-          const item = mktState.items.find(entry => entry.type === type);
-          await mktApply(item);
-          if (!mktMatch(item)?.enabled) throw Error(type + ' install');
-          await mktUndo();
-          if (mktMatch(item)) throw Error(type + ' undo');
+        await waitFor(() => window.openSwayinRecapStory, 'UI startup');
+        if (document.querySelector('[data-cat="marketplace"]') || window.mktLoad ||
+            window.electronAPI.mktFetch || window.electronAPI.installThemeRaw || window.electronAPI.installPluginRaw) {
+          throw Error('Unexpected online catalog or installer');
+        }
+        for (const [button, method] of [['btn-add-theme', 'importThemes'], ['btn-add-plugin', 'importPlugins']]) {
+          if (!document.getElementById(button) || typeof window.electronAPI[method] !== 'function') {
+            throw Error('Missing local import: ' + method);
+          }
         }
         const played = [];
         window.playTrack = track => played.push(track.id);

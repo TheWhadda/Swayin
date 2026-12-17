@@ -34,23 +34,6 @@ test('local tracks never expose filesystem paths or loopback streams', () => {
   for (const key of ['url', 'img', 'stream']) assert.equal(url.searchParams.has(key), false);
 });
 
-test('catalog has installable local themes and plugins', () => {
-  const ui = fs.readFileSync('src/renderer/modules/ui.js', 'utf8');
-  assert.match(ui, /TheWhadda\/Swayin\/main\/docs\/market\//);
-  const items = JSON.parse(fs.readFileSync('docs/market/items.json'));
-  assert.deepEqual(new Set(items.map(item => item.type)), new Set(['theme','plugin']));
-  for (const item of items) {
-    for (const path of [item.cover_url, item.download_url]) assert.ok(fs.statSync('docs/market/' + path).size);
-    if (item.type === 'plugin') {
-      const install = new Function('Swayin', fs.readFileSync('docs/market/' + item.download_url, 'utf8'));
-      let stopped = false;
-      const plugin = install({ on: () => () => { stopped = true; } });
-      plugin.stop();
-      assert.ok(stopped);
-    }
-  }
-});
-
 test('the chart resolves entries from the Swayin repository', () => {
   const source = fs.readFileSync('src/server/server.js', 'utf8');
   assert.match(source, /TheWhadda\/Swayin\/main\/docs\/chart\.json/);
