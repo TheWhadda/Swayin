@@ -29714,7 +29714,8 @@ html body :is(.setting-name, .nav-item-label, .theme-mode-btn, .m3-dropdown-trig
   font-variation-settings: 'wght' var(--app-font-weight-medium, 500);
 }
 
-html body :is(.track-row-title, .hd-card-title, .sp-card-title, .sp-tile-title, .home-compact-title, .search-album-title, .playlist-item-name, .btn-pill-primary) {
+html body :is(.track-row-title, .hd-card-title, .sp-card-title, .sp-tile-title, .home-compact-title, .search-album-title, .playlist-item-name, .btn-pill-primary),
+#btn-reinstall-channel {
   font-weight: var(--app-font-weight-semibold, 600) !important;
   font-variation-settings: 'wght' var(--app-font-weight-semibold, 600);
 }
@@ -31804,6 +31805,10 @@ html body .favorites-heart-cover svg path {
 }
 #update-channel .channel-actions {
   align-items: center;
+}
+#btn-reinstall-channel,
+#btn-check-updates {
+  font-size: 0.75rem;
 }
 #btn-reinstall-channel {
   min-height: 36px;
