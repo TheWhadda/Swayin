@@ -188,7 +188,7 @@ function initUpdater(getWindow) {
       ipcMain.handle('update-check', () => ({launcher:true, status:'unpacked'}));
       return;
     }
-    ipcMain.handle('update-check', async () => ({launcher:true, status:await run(true)}));
+    ipcMain.handle('update-check', async (_, action) => ({launcher:true, status:await run(true, action === 'reinstall')}));
     setTimeout(() => run(), CHECK_DELAY_MS);
     setInterval(() => run(), CHECK_EVERY_MS).unref();
     return;

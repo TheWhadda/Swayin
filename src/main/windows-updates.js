@@ -23,21 +23,21 @@ function newer(version, local) {
   return i >= 0 && version[i] > local[i];
 }
 
-function isNewer(tag, installed, beta=false) {
+function eligible(tag, installed, beta=false, reinstall=false) {
   const parse = beta ? betaVersion : stableVersion;
   const version = parse(tag);
   if (!version) return false;
   const local = parse('v'+installed);
   // Switching channels can intentionally select a lower version.
-  return local ? newer(version, local) : !!(beta ? stableVersion : betaVersion)('v'+installed);
+  return local ? newer(version, local) || (reinstall && tag === 'v'+installed) : !!(beta ? stableVersion : betaVersion)('v'+installed);
 }
 
 function installerName(tag) {
   return 'swayin-' + tag.slice(1) + '-win-x64.exe';
 }
 
-function selectRelease(release, installed, beta=false) {
-  if (release.draft || !!release.prerelease !== beta || !isNewer(release.tag_name, installed, beta)) return null;
+function selectRelease(release, installed, beta=false, reinstall=false) {
+  if (release.draft || !!release.prerelease !== beta || !eligible(release.tag_name, installed, beta, reinstall)) return null;
   const number = release.tag_name.slice(1);
   const name = installerName(release.tag_name);
   const asset = release.assets?.find(item => item.name === name);
@@ -52,7 +52,7 @@ function selectRelease(release, installed, beta=false) {
 const releases = 'https://github.com/' + repo + '/releases';
 const timeout = () => AbortSignal.timeout(15000);
 
-async function fromWeb(request, installed) {
+async function fromWeb(request, installed, reinstall) {
   const latest = await request(releases+'/latest', {redirect:'manual',signal:timeout()});
   const location = latest.headers.get('location');
   const tag = location?.split('/').pop();
@@ -60,7 +60,7 @@ async function fromWeb(request, installed) {
       location !== releases+'/tag/'+tag || !stableVersion(tag)) {
     throw new Error('Invalid release redirect');
   }
-  if (!isNewer(tag, installed)) return null;
+  if (!eligible(tag, installed, false, reinstall)) return null;
 
   const page = await request(releases+'/expanded_assets/'+tag, {redirect:'error',signal:timeout()});
   if (!page.ok) throw new Error('Release assets unavailable');
@@ -76,10 +76,10 @@ async function fromWeb(request, installed) {
   const head = await request('https://github.com'+route, {method:'HEAD',signal:timeout()});
   if (!head.ok) throw new Error('Installer unavailable');
   const size = Number(head.headers.get('content-length'));
-  return selectRelease({tag_name:tag,assets:[{name,digest,size}]},installed);
+  return selectRelease({tag_name:tag,assets:[{name,digest,size}]},installed,false,reinstall);
 }
 
-async function latestRelease(request, installed, channel) {
+async function latestRelease(request, installed, channel, reinstall) {
   const beta = channel === 'beta';
   let release;
   try {
@@ -94,9 +94,9 @@ async function latestRelease(request, installed, channel) {
       throw new Error('Invalid beta manifest');
     }
   } else if (!stableVersion(release?.tag_name)) {
-    return fromWeb(request, installed);
+    return fromWeb(request, installed, reinstall);
   }
-  return selectRelease(release, installed, beta);
+  return selectRelease(release, installed, beta, reinstall);
 }
 
 async function valid(file, update) {
@@ -153,10 +153,10 @@ function createChecks({app, getWindow, request, spawn, runtime}) {
   const file = path.join(runtime.env.LOCALAPPDATA,'Swayin','Updates','pending.exe');
   let active, postponed, installing = false;
   let waiting;
-  async function check(manual) {
+  async function check(manual, reinstall) {
     if (installing) return 'installing';
     if (!fs.existsSync(path.join(path.dirname(launcher),'Uninstall Swayin.exe'))) return 'unpacked';
-    const update = await latestRelease(request, app.getVersion(), getChannel());
+    const update = await latestRelease(request, app.getVersion(), getChannel(), reinstall);
     if (!update) return 'current';
     if (!manual && postponed === update.version) return 'later';
     if (!fs.existsSync(launcher)) throw new Error('Missing launcher');
@@ -164,6 +164,7 @@ function createChecks({app, getWindow, request, spawn, runtime}) {
     const win = getWindow();
     if (!win || win.isDestroyed()) return 'later';
     if (!win.isFocused()) {
+      if (reinstall) return 'retry';
       if (!waiting) {
         waiting = () => { waiting = null; run(false); };
         win.once('focus', waiting);
@@ -188,8 +189,9 @@ function createChecks({app, getWindow, request, spawn, runtime}) {
     app.quit();
     return 'installing';
   }
-  function run(manual=false) {
-    if (!active) active = check(manual).catch(error => {
+  function run(manual=false, reinstall=false) {
+    if (active && reinstall) return Promise.resolve('retry');
+    if (!active) active = check(manual, reinstall).catch(error => {
       console.warn('[updates]',error.message);
       return 'error';
     }).finally(()=>{ active = null; });
