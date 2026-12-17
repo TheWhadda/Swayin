@@ -1,0 +1,60 @@
+* { box-sizing: border-box; }
+[hidden] { display: none; }
+body {
+  margin: 0;
+  color: #fff;
+  background: #171228;
+  font: 16px/1.35 "Segoe UI", system-ui, sans-serif;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  --accent: #c4b8ff;
+}
+body[data-slide="1"], body[data-slide="4"] { background: #0c302f; --accent: #8af3ce; }
+body[data-slide="2"] { background: #411d30; --accent: #ffb09d; }
+body::before {
+  content: "";
+  position: fixed;
+  inset: -10%;
+  background: repeating-radial-gradient(circle at 85% 50%, transparent 0 35px, var(--accent) 36px 37px, transparent 38px 55px);
+  opacity: .09;
+  pointer-events: none;
+}
+header, header div, nav, .row, #progress { display: flex; align-items: center; gap: 12px; }
+header { padding: 18px 4vw; font-size: 19px; font-weight: 650; }
+header div { margin-right: auto; }
+main { width: min(86%, 650px); margin: auto; padding: 8px 0 24px; }
+#progress { gap: 6px; }
+progress { flex: 1; width: 0; height: 5px; border: 0; }
+progress::-webkit-progress-bar { background: #ffffff29; }
+progress::-webkit-progress-value { background: var(--accent); }
+section { padding: 3vh 0; min-height: min(58vh, 500px); display: grid; align-content: center; }
+p { margin: 0; color: var(--accent); font-weight: 600; }
+h1 { margin: 8px 0 22px; font-size: clamp(30px, 5vw, 58px); letter-spacing: -.05em; line-height: 1.08; }
+strong { display: block; color: var(--accent); font-size: clamp(46px, 10vw, 112px); letter-spacing: -.06em; line-height: 1.1; overflow-wrap: anywhere; }
+button {
+  background: #ffffff10;
+  border: 1px solid #ffffff36;
+  border-radius: 40px;
+  padding: 10px 18px;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+button:hover { background: #ffffff22; }
+button:focus-visible { outline: 3px solid var(--accent); }
+button:disabled { opacity: .4; cursor: default; }
+nav { justify-content: center; }
+#close, #prev, #next { font-size: 23px; padding: 5px 14px; }
+.row { width: 100%; text-align: left; border: 0; border-radius: 16px; margin: 4px 0; padding: 8px; }
+.row img { flex: none; width: clamp(38px, 6vh, 58px); aspect-ratio: 1; object-fit: cover; border-radius: 10px; }
+.row span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
+.row small { color: var(--accent); }
+.row progress { width: 42%; height: 12px; }
+#content > p { margin-top: 16px; font-size: 1.3rem; }
+@media (max-height: 580px) {
+  header { padding: 6px 4vw; }
+  section { padding: 10px 0; }
+  h1 { font-size: 28px; margin: 4px 0; }
+  .row { padding: 4px; }
+}

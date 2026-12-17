@@ -16354,8 +16354,8 @@ function bindCoverHoldZoom(wrapEl) {
     syncTvkSaveButton();
   }
 
-  var MKT_BASE = 'https://rootscripts.github.io/riff-marketplace/';
-  var MKT_API = 'https://rootscripts.github.io/riff-marketplace/items.json';
+  var MKT_BASE = 'https://raw.githubusercontent.com/TheWhadda/Swayin/main/docs/market/';
+  var MKT_API = MKT_BASE + 'items.json';
   var mktState = { tab: 'themes', items: [], themes: [], loaded: false, loading: false, error: '', busy: new Set() };
   var mktSnap = null;
   var mktTimer = null;
@@ -16365,9 +16365,9 @@ function bindCoverHoldZoom(wrapEl) {
     if (!u || typeof u !== 'string') return '';
     const s = u.trim();
     if (!s) return '';
-    if (s.startsWith('data:')) return s;
     try {
-      return new URL(s, MKT_BASE).href;
+      const url = new URL(s, MKT_BASE);
+      return url.href.startsWith(MKT_BASE) ? url.href : '';
     } catch (_) {
       return '';
     }
@@ -16376,9 +16376,10 @@ function bindCoverHoldZoom(wrapEl) {
   async function mktFetch(url) {
     if (window.electronAPI && typeof window.electronAPI.mktFetch === 'function') {
       const r = await window.electronAPI.mktFetch(url);
-      if (r && r.ok) return r.text;
+      if (r?.ok) return r.text;
+      throw new Error('Could not load the catalog item');
     }
-    const res = await fetch(url);
+    const res = await fetch(url, {redirect:'error', signal:AbortSignal.timeout(10000)});
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return await res.text();
   }
@@ -16405,6 +16406,7 @@ function bindCoverHoldZoom(wrapEl) {
     const pushItem = (it, forcedType) => {
       if (!it || typeof it !== 'object') return;
       const dl = mktUrl(it.download_url || it.file_url || it.url || '');
+      if (!dl) return;
       const rawType = String(forcedType || it.type || it.category || it.kind || '').toLowerCase();
       const type = (rawType.includes('plug') || /\.js($|\?)/i.test(dl)) ? 'plugins' : 'themes';
       list.push({
@@ -16601,17 +16603,10 @@ function bindCoverHoldZoom(wrapEl) {
     }, 3000);
   }
 
-  var RECAP_REMOTE_HTML_URL = 'https://raw.githubusercontent.com/rootscripts/riffrecap/main/index.html';
-
   var recapActivePeriod = 'monthly';
 
   function getRecapSeenStorageKey(period) {
-    const now = new Date();
-    const isYearly = period === 'yearly' || now.getMonth() === 11;
-    if (isYearly) {
-      return 'swayin_recap_seen_yearly_2026';
-    }
-    return `swayin_recap_seen_monthly_${now.getFullYear()}_${now.getMonth()}`;
+    return 'swayin_recap_seen_' + period + '_' + recapPeriod(period).id;
   }
 
   function markRecapPeriodSeen(period) {
@@ -16641,7 +16636,7 @@ function bindCoverHoldZoom(wrapEl) {
         <div class="swayin-recap-pc-left">
           <img class="swayin-recap-bare-logo" src="../../assets/swayin-small.svg" alt="Swayin" draggable="false">
           <div class="swayin-recap-text-col">
-            <span class="swayin-recap-badge" id="swayin-recap-pc-period">2026 YEARLY RECAP</span>
+            <span class="swayin-recap-badge" id="swayin-recap-pc-period">SWAYIN RECAP</span>
             <h3 class="swayin-recap-title" data-i18n>Your Swayin Recap is here</h3>
             <p class="swayin-recap-sub" id="swayin-recap-pc-sub" data-i18n>See your top tracks, artists, and presets.</p>
           </div>
@@ -16664,15 +16659,13 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   function showRecapInvite(period = 'monthly') {
-    const now = new Date();
-    const isYearly = period === 'yearly' || now.getMonth() === 11;
-    recapActivePeriod = isYearly ? 'yearly' : 'monthly';
+    recapActivePeriod = period === 'yearly' ? 'yearly' : 'monthly';
     markRecapPeriodSeen(recapActivePeriod);
     const banner = ensureRecapInviteBannerPC();
     const periodEl = banner.querySelector('#swayin-recap-pc-period');
     const subEl = banner.querySelector('#swayin-recap-pc-sub');
     if (periodEl) {
-      periodEl.textContent = isYearly ? '2026 Yearly Recap' : 'Monthly Recap';
+      periodEl.textContent = recapPeriod(recapActivePeriod).label;
     }
     if (subEl) {
       subEl.textContent = typeof t === 'function' ? t('See your top tracks, artists, and presets.') : 'See your top tracks, artists, and presets.';
@@ -16695,9 +16688,9 @@ function bindCoverHoldZoom(wrapEl) {
 
   function closeSwayinRecapStory() {
     const overlay = document.getElementById('swayin-recap-story-overlay');
-    const wasOpen = Boolean(overlay);
-    if (overlay) overlay.remove();
-    if (!wasOpen) return;
+    if (!overlay) return;
+    overlay.remove();
+    if (!overlay.dataset.played) return;
     if (el.nativeAudio) {
       el.nativeAudio.muted = false;
       try {
@@ -16724,59 +16717,19 @@ function bindCoverHoldZoom(wrapEl) {
     const existing = document.getElementById('swayin-recap-story-overlay');
     if (existing) existing.remove();
     markRecapPeriodSeen(period);
-    const stats = typeof window.computeRecapStats === 'function'
-      ? window.computeRecapStats(period)
-      : { periodLabel: period === 'yearly' ? '2026 Yearly Recap' : 'Monthly Recap', minutes: 0, hours: 0, timeOfDay: [25, 25, 25, 25], topPreset: { name: 'Normal', count: 1, pct: 100 }, topArtists: [], topTracks: [] };
-
+    recapActivePeriod = period;
     const overlay = document.createElement('div');
     overlay.id = 'swayin-recap-story-overlay';
     overlay.className = 'swayin-recap-story-overlay';
 
-    let htmlDoc = '';
-    try {
-      const ctrl = new AbortController();
-      const tId = setTimeout(() => ctrl.abort(), 6500);
-      const res = await fetch(`${RECAP_REMOTE_HTML_URL}?_t=${Date.now()}`, { signal: ctrl.signal });
-      clearTimeout(tId);
-      if (res && res.ok) {
-        const txt = await res.text();
-        if (txt && txt.includes('<html')) htmlDoc = txt;
-      }
-    } catch (_) {}
-
-    if (!htmlDoc) {
-      overlay.innerHTML = `
-        <div class="swayin-recap-error-screen">
-          <button type="button" class="swayin-recap-error-close" id="btn-recap-error-close" aria-label="Close">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M18.4765 4.46967C18.7694 4.17683 19.2442 4.1768 19.5371 4.46967C19.8299 4.76255 19.8299 5.23734 19.5371 5.53022L13.0634 12.0029L19.5302 18.4697C19.823 18.7626 19.8231 19.2374 19.5302 19.5302C19.2374 19.8231 18.7626 19.823 18.4697 19.5302L12.0029 13.0634L5.53705 19.5302C5.24417 19.823 4.76938 19.823 4.47651 19.5302C4.18363 19.2373 4.18367 18.7626 4.47651 18.4697L10.9423 12.0029L4.46967 5.53022C4.17678 5.23732 4.17678 4.76256 4.46967 4.46967C4.76256 4.17678 5.23732 4.17678 5.53022 4.46967L12.0029 10.9423L18.4765 4.46967Z"/></svg>
-          </button>
-          <span class="swayin-recap-error-text">Couldn't load Swayin Recap.</span>
-        </div>
-      `;
-      document.body.appendChild(overlay);
-      overlay.querySelector('#btn-recap-error-close').addEventListener('click', () => closeSwayinRecapStory());
-      return;
-    }
-
     const iframe = document.createElement('iframe');
     iframe.id = 'swayin-recap-iframe';
     iframe.className = 'swayin-recap-iframe';
-    iframe.setAttribute('allow', 'autoplay');
-    iframe.srcdoc = htmlDoc;
+    iframe.title = 'Swayin Recap';
+    iframe.src = 'recap/index.html';
     overlay.appendChild(iframe);
     document.body.appendChild(overlay);
-
-    const sendPayload = () => {
-      try {
-        if (iframe.contentWindow) {
-          iframe.contentWindow.postMessage({ type: 'swayin-recap-data', payload: stats }, '*');
-        }
-      } catch (_) {}
-    };
-    iframe.addEventListener('load', () => {
-      sendPayload();
-      setTimeout(sendPayload, 250);
-    });
+    iframe.focus();
   }
   window.openSwayinRecapStory = openSwayinRecapStory;
 
@@ -16789,8 +16742,9 @@ function bindCoverHoldZoom(wrapEl) {
   window.addEventListener('message', (e) => {
     const data = e && e.data;
     if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
+    const iframe = document.getElementById('swayin-recap-iframe');
+    if (!iframe || e.source !== iframe.contentWindow) return;
     if (data.type === 'swayin-recap-ready') {
-      const iframe = document.getElementById('swayin-recap-iframe');
       const stats = typeof window.computeRecapStats === 'function' ? window.computeRecapStats(recapActivePeriod) : null;
       if (iframe && iframe.contentWindow && stats) {
         iframe.contentWindow.postMessage({ type: 'swayin-recap-data', payload: stats }, '*');
@@ -16798,7 +16752,10 @@ function bindCoverHoldZoom(wrapEl) {
     } else if (data.type === 'swayin-recap-play') {
       const tr = data.track;
       if (tr && typeof window.playTrack === 'function') {
-        const matchFromHist = (state.history || []).find(h => h && ((tr.id && h.id === tr.id) || (h.title === tr.title && h.artist === tr.artist)));
+        document.getElementById('swayin-recap-story-overlay').dataset.played = 'true';
+        const matchFromHist = (state.history || []).find(h => h &&
+          ((tr.id && (h.id === tr.id || getTrackCanonicalId(h) === tr.id)) ||
+           (h.title === tr.title && h.artist === tr.artist)));
         const target = matchFromHist || {
           id: tr.id || '',
           title: tr.title || 'Untitled',
@@ -18005,4 +17962,8 @@ window.toggleQuickSearch = toggleQuickSearch;
 window.isQuickSearchOpen = isQuickSearchOpen;
 window.runQuickSearchQuery = runQuickSearchQuery;
 window.openQuickSearchWithQuery = openQuickSearchWithQuery;
+window.electronAPI?.onSharedSearch?.(async query => {
+  if (document.body.classList.contains('mini')) await toggleMiniWindow();
+  openQuickSearchWithQuery(query);
+});
 

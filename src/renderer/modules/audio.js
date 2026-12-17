@@ -1004,6 +1004,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     list.push({
       ts: Date.now(),
       id,
+      trackId: track.id,
+      url: track.url,
+      platform: track.platform,
       title,
       artist,
       cover,
@@ -1018,30 +1021,22 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     } catch (_) {}
   }
 
-  function computeRecapStats(period = 'monthly') {
-    const now = new Date();
-    const isYearly = period === 'yearly' || now.getMonth() === 11;
-    let startTs = 0;
-    let endTs = Date.now() + 86400000;
-    let periodLabel = '';
-    if (isYearly) {
-      const targetYear = 2026;
-      startTs = new Date(targetYear, 0, 1).getTime();
-      endTs = new Date(targetYear + 1, 0, 1).getTime();
-      periodLabel = '2026 Yearly Recap';
-    } else {
-      const targetDate = now.getDate() <= 7 ? new Date(now.getFullYear(), now.getMonth() - 1, 1) : new Date(now.getFullYear(), now.getMonth(), 1);
-      startTs = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1).getTime();
-      endTs = new Date(targetDate.getFullYear(), targetDate.getMonth() + 1, 1).getTime();
-      periodLabel = 'Monthly Recap';
-    }
+  function recapPeriod(period, now = new Date()) {
+    const yearly = period === 'yearly';
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const targetYear = month === 0 && now.getDate() <= 10 ? year - 1 : year;
+    const start = yearly ? new Date(targetYear, 0, 1) : new Date(year, month - Number(now.getDate() <= 7), 1);
+    const end = new Date(start.getFullYear(), start.getMonth() + (yearly ? 12 : 1), 1);
+    const id = yearly ? String(targetYear) : start.getFullYear() + '_' + start.getMonth();
+    const label = yearly ? targetYear + ' Yearly Recap' : start.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+    return { startTs: start.getTime(), endTs: end.getTime(), label, id };
+  }
 
+  function computeRecapStats(period = 'monthly') {
+    const { startTs, endTs, label: periodLabel } = recapPeriod(period);
     const allLogs = getRecapLogEntries();
-    let entries = allLogs.filter(e => e && Number(e.ts) >= startTs && Number(e.ts) < endTs);
-    if (entries.length === 0 && allLogs.length > 0) {
-      entries = allLogs.slice();
-      periodLabel = isYearly ? '2026 Yearly Recap' : 'Monthly Recap';
-    }
+    const entries = allLogs.filter(e => e && Number(e.ts) >= startTs && Number(e.ts) < endTs);
 
     let totalSec = 0;
     const todSec = [0, 0, 0, 0];
@@ -1076,7 +1071,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
         const tKey = String(item.id || `${aKey}:${String(item.title || '').toLowerCase()}`);
         const prevT = trackMap.get(tKey) || {
-          id: item.id || tKey,
+          url: item.url || '',
+          id: item.trackId || tKey.replace(/^(ytmusic|youtube|yt|soundcloud|local):/, ''),
+          platform: item.platform || tKey.match(/^(ytmusic|youtube|yt|soundcloud|local):/)?.[1],
           title: item.title || 'Untitled',
           artist: item.artist || 'Unknown Artist',
           cover: item.cover || '',
@@ -1088,84 +1085,12 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         if (!prevT.cover && item.cover) prevT.cover = item.cover;
         trackMap.set(tKey, prevT);
       }
-    } else {
-      const statsMap = getTrackStatsMap();
-      const historyList = (typeof state !== 'undefined' && state && Array.isArray(state.history)) ? state.history : [];
-      const byKey = new Map();
-      historyList.forEach(t => {
-        if (!t) return;
-        const k = getTrackStatId(t);
-        if (k && !byKey.has(k)) byKey.set(k, t);
-      });
-      Object.keys(statsMap).forEach(k => {
-        const st = statsMap[k];
-        if (!st) return;
-        const tr = byKey.get(k);
-        const plays = Math.max(1, Number(st.plays) || 1);
-        const sec = Math.max(plays * 165, Math.round((Number(st.totalMs) || 0) / 1000));
-        totalSec += sec;
-        const hr = new Date(Number(st.lastPlayed) || Date.now()).getHours();
-        if (hr >= 6 && hr < 12) todSec[0] += sec;
-        else if (hr >= 12 && hr < 18) todSec[1] += sec;
-        else if (hr >= 18 && hr < 24) todSec[2] += sec;
-        else todSec[3] += sec;
-        if (tr) {
-          const cover = (typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(tr) : '') || tr.thumbnail || tr.cover || '';
-          const rawArtist = String(tr.artist || 'Unknown Artist').trim();
-          const primaryArtist = rawArtist.split(/,|&| feat\.? | ft\.? /i)[0].trim() || rawArtist;
-          const aKey = primaryArtist.toLowerCase();
-          const prevA = artistMap.get(aKey) || { name: primaryArtist, cover, plays: 0, sec: 0 };
-          prevA.plays += plays;
-          prevA.sec += sec;
-          if (!prevA.cover && cover) prevA.cover = cover;
-          artistMap.set(aKey, prevA);
-          trackMap.set(k, {
-            id: tr.id || k,
-            title: tr.title || 'Untitled',
-            artist: rawArtist,
-            cover,
-            plays,
-            sec,
-            url: tr.url || '',
-            platform: tr.platform || 'ytmusic'
-          });
-        }
-      });
-      if (trackMap.size === 0 && historyList.length > 0) {
-        historyList.slice(0, 25).forEach((tr, idx) => {
-          if (!tr || !tr.title) return;
-          const plays = Math.max(1, 10 - Math.floor(idx / 3));
-          const sec = plays * (Number(tr.duration) || 180);
-          totalSec += sec;
-          todSec[idx % 4] += sec;
-          const cover = (typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(tr) : '') || tr.thumbnail || tr.cover || '';
-          const rawArtist = String(tr.artist || 'Unknown Artist').trim();
-          const primaryArtist = rawArtist.split(/,|&| feat\.? | ft\.? /i)[0].trim() || rawArtist;
-          const aKey = primaryArtist.toLowerCase();
-          const prevA = artistMap.get(aKey) || { name: primaryArtist, cover, plays: 0, sec: 0 };
-          prevA.plays += plays;
-          prevA.sec += sec;
-          artistMap.set(aKey, prevA);
-          const k = getTrackStatId(tr) || `hist_${idx}`;
-          trackMap.set(k, {
-            id: tr.id || k,
-            title: tr.title,
-            artist: rawArtist,
-            cover,
-            plays,
-            sec,
-            url: tr.url || '',
-            platform: tr.platform || 'ytmusic'
-          });
-        });
-      }
-      presetCounts.set(getActivePresetLabel(), Math.max(1, trackMap.size));
     }
 
     const todSum = todSec.reduce((a, b) => a + b, 0) || 1;
     const timeOfDay = todSec.map(v => Math.round((v / todSum) * 100));
 
-    let topPresetName = getActivePresetLabel() || 'Normal';
+    let topPresetName = '—';
     let topPresetCount = 0;
     let totalPresetCount = 0;
     presetCounts.forEach((cnt, name) => {
@@ -1175,7 +1100,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         topPresetName = name;
       }
     });
-    const topPresetPct = totalPresetCount > 0 ? Math.round((topPresetCount / totalPresetCount) * 100) : 100;
+    const topPresetPct = totalPresetCount > 0 ? Math.round((topPresetCount / totalPresetCount) * 100) : 0;
 
     const topArtists = Array.from(artistMap.values())
       .sort((a, b) => (b.plays - a.plays) || (b.sec - a.sec))
@@ -1195,7 +1120,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         platform: t.platform || 'ytmusic'
       }));
 
-    const minutes = Math.max(1, Math.round(totalSec / 60));
+    const minutes = Math.round(totalSec / 60);
     const hours = Number((minutes / 60).toFixed(1));
 
     return {

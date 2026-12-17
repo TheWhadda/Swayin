@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin">
+  <title>Listen on Swayin</title>
+  <link rel="icon" href="../swayin.svg">
+  <link rel="stylesheet" href="share.css">
+  <script defer src="share.js"></script>
+</head>
+<body>
+  <header>
+    <a class="brand" href="https://github.com/TheWhadda/Swayin"><img src="../swayin.svg" width="38" height="38" alt="">Swayin</a>
+    <a href="https://github.com/TheWhadda/Swayin/releases/latest">Get the app ↗</a>
+  </header>
+  <main>
+    <div id="art"><img id="cover" alt="" hidden></div>
+    <section>
+      <p id="source"></p>
+      <h1 id="title">Swayin</h1>
+      <p id="artist"></p>
+      <div id="player"></div>
+      <div id="transport" hidden>
+        <button id="restart">Restart</button>
+        <button id="next">Next</button>
+        <button id="shuffle" aria-pressed="false">Shuffle</button>
+        <button id="repeat" aria-pressed="false">Repeat</button>
+      </div>
+      <div class="actions">
+        <a id="open" class="primary">Open in Swayin</a>
+        <button id="copy">Copy link</button>
+      </div>
+      <p id="feedback" role="status"></p>
+      <a id="original" target="_blank" rel="noopener noreferrer"></a>
+      <details id="history" hidden>
+        <summary>Shared in this tab</summary>
+        <input id="filter" type="search" aria-label="Filter tracks" placeholder="Find a track">
+        <select id="sort" aria-label="Sort tracks">
+          <option value="recent">Recent</option>
+          <option value="title">Title</option>
+        </select>
+        <div id="queue"></div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

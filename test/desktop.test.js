@@ -4,7 +4,7 @@ const {spawnSync} = require('node:child_process');
 
 // Upstream verification scripts subscribe to Electron events, so they need
 // an application window instead of a bare Node process.
-for (const mode of ['h1-verification','pack62-e2e','sync-investigate','settings-mode','home-visibility','window-titlebar','playback-modes','stream-recovery','playlist-selection','duplicates','']) {
+for (const mode of ['services','h1-verification','pack62-e2e','sync-investigate','settings-mode','home-visibility','window-titlebar','playback-modes','stream-recovery','playlist-selection','duplicates','']) {
   test(mode || 'custom player desktop', () => {
     const run = spawnSync(require('electron'), ['scripts/desktop-check.cjs', ...(mode ? [mode] : [])],
       {encoding:'utf8', windowsHide:true, timeout:!mode && process.platform === 'win32' ? 100000 : 55000});
@@ -13,6 +13,7 @@ for (const mode of ['h1-verification','pack62-e2e','sync-investigate','settings-
     assert.equal(run.status, 0, log.slice(-1600));
     const failures = log.split('\n').filter(l=>/executeJavaScript error:|AssertionError|FAIL:|\[E2E\] FAILED|Error running verification/.test(l));
     assert.deepEqual(failures, []);
+    if (mode === 'services') assert.match(log,/CUSTOM_CHECK music services passed/);
     if (mode === 'pack62-e2e') assert.match(log,/ALL VERIFICATIONS PASSED/);
     if (mode === 'h1-verification') assert.match(log,/Final verification report summary/);
     if (mode === 'duplicates') assert.match(log,/CUSTOM_CHECK duplicates passed/);

@@ -106,11 +106,13 @@ function register(getWindow) {
   });
   ipcMain.handle('mkt-fetch', async (e, url) => {
     try {
-      const u = String(url || '');
-      if (!/^https?:\/\//i.test(u)) return { ok: false, status: 0, text: '' };
+      const u = new URL(url).href;
+      if (!u.startsWith('https://raw.githubusercontent.com/TheWhadda/Swayin/main/docs/market/')) {
+        return { ok: false, status: 0, text: '' };
+      }
       const fn = (net && typeof net.fetch === 'function') ? net.fetch.bind(net) : global.fetch;
       if (!fn) return { ok: false, status: 0, text: '' };
-      const res = await fn(u, { redirect: 'follow' });
+      const res = await fn(u, { redirect: 'error', signal: AbortSignal.timeout(10000) });
       const text = await res.text();
       return { ok: res.ok, status: res.status, text };
     } catch (err) {

@@ -65,6 +65,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setDownloadDir: (dir) => ipcRenderer.invoke('set-download-dir', { dir }),
   resetDownloadDir: () => ipcRenderer.invoke('set-download-dir', { reset: true }),
   restartApp: () => ipcRenderer.send('restart-app'),
+  onSharedSearch(callback) {
+    ipcRenderer.on('share-search', (_, query) => callback(query));
+    ipcRenderer.send('share-ready');
+  },
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   checkForUpdates: () => ipcRenderer.invoke('update-check'),
   updateAction: (action) => ipcRenderer.send('update-action', action),
