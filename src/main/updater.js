@@ -175,11 +175,19 @@ function initUpdater(getWindow) {
   try { ipcMain.removeHandler('get-app-version'); } catch (_) {}
   ipcMain.handle('get-app-version', () => app.getVersion());
 
-  if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64' && !process.env.PORTABLE_EXECUTABLE_FILE) {
-    const run = require('./windows-updates').createChecks({
+  if (process.platform === 'win32' && process.arch === 'x64' && !process.env.PORTABLE_EXECUTABLE_FILE) {
+    const {run, getChannel, setChannel} = require('./windows-updates').createChecks({
       app, getWindow, request:fetch, spawn, runtime:process
     });
+    ipcMain.removeHandler('get-update-channel');
+    ipcMain.removeHandler('set-update-channel');
+    ipcMain.handle('get-update-channel', getChannel);
+    ipcMain.handle('set-update-channel', (_, channel) => setChannel(channel));
     ipcMain.removeHandler('update-check');
+    if (!app.isPackaged) {
+      ipcMain.handle('update-check', () => ({launcher:true, status:'unpacked'}));
+      return;
+    }
     ipcMain.handle('update-check', async () => ({launcher:true, status:await run(true)}));
     setTimeout(() => run(), CHECK_DELAY_MS);
     setInterval(() => run(), CHECK_EVERY_MS).unref();

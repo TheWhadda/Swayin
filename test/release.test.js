@@ -32,3 +32,14 @@ test('release workflow publishes a manifest computed from the exact Windows inst
   assert.match(workflow,/dist\/latest\.json/);
   assert.match(workflow,/gh release create .*latest\.json/);
 });
+
+test('dev builds use a versioned beta installer and never replace Latest',t=>{
+  const root=fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(),'beta-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.writeFileSync(root+'/swayin-1.0.3-beta.4-win-x64.exe','fixture');
+  execFileSync(process.execPath,[require.resolve('../scripts/write-latest.cjs'),root]);
+  assert.equal(JSON.parse(fs.readFileSync(root+'/latest.json')).tag_name,'v1.0.3-beta.4');
+  const workflow=fs.readFileSync('.github/workflows/release.yml','utf8');
+  assert.match(workflow,/refs\/heads\/dev/);
+  assert.match(workflow,/--prerelease --latest=false/);
+});

@@ -5,8 +5,8 @@ const crypto = require('node:crypto');
 async function writeManifest(directory) {
   const files = fs.readdirSync(directory).filter(name => /^swayin-.*-win-x64\.exe$/.test(name));
   const [name] = files;
-  const match = /^swayin-(\d+\.\d+\.\d+)-win-x64\.exe$/.exec(name);
-  if (files.length !== 1 || !match) throw new Error('Expected one stable Swayin installer');
+  const match = /^swayin-(\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?)-win-x64\.exe$/.exec(name);
+  if (files.length !== 1 || !match) throw new Error('Expected one Swayin installer');
   const hash = crypto.createHash('sha256');
   let size = 0;
   for await (const chunk of fs.createReadStream(path.join(directory,name))) {
