@@ -31842,3 +31842,15 @@ html body .favorites-heart-cover svg path {
   gap: 5px;
   cursor: pointer;
 }
+
+#btn-regen-mixes:disabled {
+  cursor: progress;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #btn-regen-mixes:disabled svg {
+    animation: mix-refresh 0.9s linear infinite;
+  }
+}
+@keyframes mix-refresh {
+  to { transform: rotate(1turn); }
+}
