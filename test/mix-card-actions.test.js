@@ -16,6 +16,14 @@ class Element {
     };
   }
 
+  set innerHTML(value) { this.children = []; }
+
+  replaceChildren(...cards) {
+    this.children = [];
+    if (cards[0]?.tagName === 'fragment') cards = cards[0].children;
+    cards.forEach(card => this.appendChild(card));
+  }
+
   appendChild(child) {
     child.parent = this;
     this.children.push(child);
@@ -43,6 +51,7 @@ class Element {
 }
 
 function renderMixCards() {
+  const button = new Element('button');
   const section = new Element('section');
   const row = new Element('div');
   const wave = [{ id: 'wave-track', title: 'Wave track', artist: 'Wave artist' }];
@@ -50,10 +59,11 @@ function renderMixCards() {
   const actions = [];
   const ctx = vm.createContext({
     document: {
-      getElementById: id => id === 'sp-made' ? row : section,
+      getElementById: id => id === 'btn-regen-mixes' ? button : id === 'sp-made' ? row : section,
       createElement: tag => new Element(tag),
       createTextNode: () => new Element('#text')
     },
+    setTimeout, clearTimeout,
     window: {},
     state: {},
     myWaveCurrentTracks: wave,
@@ -71,7 +81,8 @@ function renderMixCards() {
     appendCoverImage: () => {},
     bindHorizontalWheel: () => {},
     requestAnimationFrame: () => {},
-    playMyWave: () => actions.push(['play', wave[0].id]),
+    currentWaveFocusedIndex: 0,
+    playTrack: track => actions.push(['play', track.id]),
     playCollectionTracks: tracks => actions.push(['play', tracks[0].id]),
     openAlbum: album => actions.push(['open', album.title, album.tracks[0].id])
   });
@@ -80,10 +91,11 @@ function renderMixCards() {
     const offset = source.indexOf(start);
     vm.runInContext(source.slice(offset, source.indexOf(end, offset)), ctx);
   };
+  load('audio', 'function playWaveTracks(', 'var btnPlayMyWave');
   load('ui', 'function spCard(', 'function detectUserMusicRegion(');
-  load('library', 'function renderMadeForYou(', 'var btnRegenMixes');
+  load('library', 'async function renderMadeForYou(', 'var btnResetRecommendations');
   ctx.renderMadeForYou();
-  return { actions, cards: row.children };
+  return { ctx, row, button, actions, cards: row.children };
 }
 
 for (const [index, title, track] of [
@@ -110,3 +122,41 @@ for (const [index, title, track] of [
     assert.equal(subtitle.parent, titleElement.parent);
   });
 }
+
+test('Regenerate keeps the old row until both requests and artwork settle', async () => {
+  const { ctx, row, button, cards, actions } = renderMixCards();
+  const wave = Promise.withResolvers();
+  const daily = Promise.withResolvers();
+  const artwork = Promise.withResolvers();
+  let requests = 0;
+  ctx.fetchPersonalVibe = () => wave.promise;
+  ctx.generateDailyMixes = () => { requests++; return daily.promise; };
+  ctx.document.createDocumentFragment = () => {
+    const fragment = new Element('fragment');
+    fragment.querySelectorAll = () => [{ decode: () => artwork.promise }];
+    return fragment;
+  };
+  button.click();
+  button.click();
+  assert.equal(requests, 1);
+  assert.equal(button.disabled, true);
+  ctx.myWaveCurrentTracks = [{ id: 'new' }];
+  ctx.renderMadeForYou();
+  wave.resolve();
+  await new Promise(setImmediate);
+  assert.equal(row.children, cards);
+  daily.resolve();
+  await new Promise(setImmediate);
+  assert.equal(row.children, cards);
+  assert.equal(button.disabled, true);
+  cards[0].querySelector('.sp-card-title').click();
+  cards[0].querySelector('.sp-card-cover').click();
+  assert.deepEqual(actions, [['open', 'Supermix', 'wave-track'], ['play', 'wave-track']]);
+  artwork.reject(new Error('missing image'));
+  await new Promise(setImmediate);
+  assert.equal(button.disabled, false);
+  assert.notEqual(row.children, cards);
+  assert.equal(row.children.length, 2);
+  row.children[0].querySelector('.sp-card-cover').click();
+  assert.deepEqual(actions.at(-1), ['play', 'new']);
+});
