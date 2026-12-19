@@ -2879,6 +2879,20 @@ window.ensureUiPackStyles = ensureUiPackStyles;
     return restart;
   }
 
+  function recordingChoices(tracks, track, query) {
+    const title = normalizeAlbumMatchText(track.title);
+    const artist = normalizeAlbumMatchText(track.artist);
+    if (!title || query !== [track.artist, track.title].filter(Boolean).join(' ').trim()) return tracks;
+    const matches = tracks.filter(item => (' ' + normalizeAlbumMatchText(item.title) + ' ').includes(' ' + title + ' '));
+    if (!matches.length) return tracks;
+    const rank = item => {
+      const by = normalizeAlbumMatchText(item.artist).replace(/ topic$/, '');
+      const name = normalizeAlbumMatchText(item.title);
+      return (by === artist ? 4 : name.includes(artist) ? 1 : 0) + (name === title ? 2 : 0);
+    };
+    return matches.sort((a,b) => rank(b) - rank(a));
+  }
+
   function openVersionPicker(track, options) {
     const picker = document.getElementById('version-picker');
     const form = picker.querySelector('form');
@@ -2908,11 +2922,13 @@ window.ensureUiPackStyles = ensureUiPackStyles;
     const queueEntry = state.queue[queueIndex];
     let request;
     let selected;
-    const preview = createVersionPreview(picker, status);
+    const preview = createVersionPreview(picker);
+    const failed = new Set();
     function clearResults() {
       preview.stop();
       request?.abort();
       results.ariaBusy = 'false';
+      failed.clear();
       delete status.dataset.search;
       results.replaceChildren();
       selected = null;
@@ -2936,7 +2952,7 @@ window.ensureUiPackStyles = ensureUiPackStyles;
         const data = await response.json();
         if (signal.aborted || !picker.open) return;
         if (data.success === false || !Array.isArray(data.tracks)) throw Error();
-        for (const candidate of data.tracks) {
+        for (const candidate of recordingChoices(data.tracks, track, query)) {
           const id = String(candidate.id || candidate.videoId || '');
           if (candidate.platform !== platform) continue;
           if (platform === 'soundcloud') {
@@ -2952,7 +2968,7 @@ window.ensureUiPackStyles = ensureUiPackStyles;
           const select = () => {
             radio.checked = true;
             selected = recording;
-            apply.disabled = false;
+            apply.disabled = failed.has(recording);
           };
           radio.onchange = () => {
             preview.stop();
@@ -2962,20 +2978,51 @@ window.ensureUiPackStyles = ensureUiPackStyles;
           const listen = document.createElement('button');
           listen.type = 'button';
           listen.dataset.preview = '';
-          listen.title = t('Preview recording') + ' · ' + candidate.title + ' — ' + candidate.artist;
+          listen.title = [t('Preview recording'), candidate.title, candidate.artist,
+            typeof candidate.album === 'string' ? candidate.album : '', candidate.duration ? formatDuration(candidate.duration) : '']
+            .filter(Boolean).join(' · ');
           listen.setAttribute('aria-label', listen.title);
+          const notice = document.createElement('div');
+          notice.className = 'version-notice';
+          notice.setAttribute('role','status');
           listen.onclick = () => {
             select();
-            preview.start(recording, listen);
+            preview.start(recording, listen, (phase) => {
+              notice.replaceChildren();
+              notice.dataset.phase = phase;
+              if (phase === 'loading') notice.textContent = t('Loading preview…');
+              if (phase === 'playing') failed.delete(recording);
+              if (phase === 'login' || phase === 'error') {
+                failed.add(recording);
+                notice.textContent = phase === 'login' ? t('YouTube needs you to sign in.') : t('Preview unavailable. Try another recording.');
+                if (phase === 'login') {
+                  const login = document.createElement('button');
+                  login.type = 'button';
+                  login.dataset.login = '';
+                  login.textContent = t('Sign in');
+                  login.onclick = async () => {
+                    login.disabled = true;
+                    try { await performGoogleLogin(); }
+                    finally {
+                      login.disabled = false;
+                      if (picker.open && login.isConnected && selected === recording) listen.focus();
+                    }
+                  };
+                  notice.append(login);
+                }
+              }
+              if (selected === recording) apply.disabled = failed.has(recording) || phase === 'loading';
+            });
           };
           const title = document.createElement('span');
           title.textContent = candidate.title;
           const artist = document.createElement('small');
-          artist.textContent = candidate.artist;
+          artist.textContent = [candidate.artist, typeof candidate.album === 'string' ? candidate.album : ''].filter(Boolean).join(' · ');
+          title.title = [candidate.title, artist.textContent].join(' — ');
           title.append(artist);
           row.append(radio, title, candidate.duration ? formatDuration(candidate.duration) : '');
           const entry = document.createElement('div');
-          entry.append(listen, row);
+          entry.append(listen, row, notice);
           results.append(entry);
         }
         if (results.childElementCount) {
