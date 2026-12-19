@@ -5921,12 +5921,15 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       }
       await loadHomePage();
     }
-    if (myWaveCurrentTracks && myWaveCurrentTracks.length > 0) {
-      state.isRadioQueue = true;
-      state.myWaveActive = true;
-      const startIdx = (currentWaveFocusedIndex >= 0 && currentWaveFocusedIndex < myWaveCurrentTracks.length) ? currentWaveFocusedIndex : 0;
-      playTrack(myWaveCurrentTracks[startIdx], [...myWaveCurrentTracks], startIdx);
-    }
+    playWaveTracks(myWaveCurrentTracks);
+  }
+
+  function playWaveTracks(tracks) {
+    if (!tracks?.length) return;
+    state.isRadioQueue = true;
+    state.myWaveActive = true;
+    const startIdx = currentWaveFocusedIndex >= 0 && currentWaveFocusedIndex < tracks.length ? currentWaveFocusedIndex : 0;
+    playTrack(tracks[startIdx], [...tracks], startIdx);
   }
 
   var btnPlayMyWave = document.getElementById('btn-play-my-wave');

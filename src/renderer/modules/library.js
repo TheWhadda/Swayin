@@ -8352,7 +8352,8 @@ window.HomeCache = HomeCache;
     return { day: today, mixes: generatedMixes };
   }
 
-  function renderMadeForYou() {
+  async function renderMadeForYou(commitRefresh = false) {
+    if (btnRegenMixes?.disabled && !commitRefresh) return;
     const sec = document.getElementById('sp-made-sec');
     const row = document.getElementById('sp-made');
     if (!sec || !row) return;
@@ -8472,7 +8473,7 @@ window.HomeCache = HomeCache;
       `;
       if (uniqueCovers.length > 0) {
         Promise.all(fourUrls.map(sampleSupermixImageLuminance)).then((lums) => {
-          if (!coverEl.isConnected) return;
+          if (!commitRefresh && !coverEl.isConnected) return;
           const weights = [1.4, 0.8, 1.8, 0.9];
           let wSum = 0;
           let lumSum = 0;
@@ -8494,9 +8495,9 @@ window.HomeCache = HomeCache;
     sec.hidden = false;
     const waveSig = hasWave ? myWaveCurrentTracks.map(t => t?.id || '').join(',') : '';
     const sig = hasWave + '|' + waveSig + '|' + mixes.map(m => m.id + ':' + m.tracks.length).join(',') + '|' + Boolean(state.mixesBusy) + '|' + (state._plannedMixCount || 0);
-    if (row._lastHomeSig === sig && row.children.length > 0) return;
-    row._lastHomeSig = sig;
-    row.innerHTML = '';
+    if (!commitRefresh && row._lastHomeSig === sig && row.children.length > 0) return;
+    const target = commitRefresh ? document.createDocumentFragment() : row;
+    if (!commitRefresh) row.innerHTML = '';
 
     const addMixPlayButton = (card, title, onPlay) => {
       const cover = card.querySelector('.sp-card-cover');
@@ -8507,12 +8508,12 @@ window.HomeCache = HomeCache;
     };
 
     if (hasWave) {
+      const tracks = myWaveCurrentTracks;
       const myWaveCard = spCard({
-        cover: coverCandidatesFromTracks(myWaveCurrentTracks),
+        cover: coverCandidatesFromTracks(tracks),
         title: 'Supermix',
         sub: 'Based on your taste',
         onOpen: () => {
-          const tracks = myWaveCurrentTracks;
           if (!tracks.length) return;
           openAlbum({
             id: 'supermix',
@@ -8525,9 +8526,9 @@ window.HomeCache = HomeCache;
           });
         }
       });
-      decorateSupermixCard(myWaveCard, myWaveCurrentTracks);
-      addMixPlayButton(myWaveCard, 'Supermix', playMyWave);
-      row.appendChild(myWaveCard);
+      decorateSupermixCard(myWaveCard, tracks);
+      addMixPlayButton(myWaveCard, 'Supermix', () => playWaveTracks(tracks));
+      target.appendChild(myWaveCard);
     }
 
     mixes.forEach((mix, i) => {
@@ -8596,7 +8597,7 @@ window.HomeCache = HomeCache;
         }
       });
       addMixPlayButton(card, title, () => playCollectionTracks(mix.tracks, 'album'));
-      row.appendChild(card);
+      target.appendChild(card);
     });
 
     if (state.mixesBusy) {
@@ -8612,10 +8613,25 @@ window.HomeCache = HomeCache;
         titleEl.textContent = `Daily Mix ${n}`;
         phCard.appendChild(coverWrap);
         phCard.appendChild(titleEl);
-        row.appendChild(phCard);
+        target.appendChild(phCard);
       }
     }
 
+    if (commitRefresh) {
+      // Detached lazy images won't start loading until inserted.
+      const covers = Array.from(target.querySelectorAll('img'), img => {
+        img.loading = 'eager';
+        return img.decode();
+      });
+      let timeout;
+      await Promise.race([
+        Promise.allSettled(covers),
+        new Promise(resolve => { timeout = setTimeout(resolve, 5000); })
+      ]);
+      clearTimeout(timeout);
+      row.replaceChildren(target);
+    }
+    row._lastHomeSig = sig;
     bindHorizontalWheel(row);
     requestAnimationFrame(() => updateRowFade(row));
     if (typeof updateSidebarSplitCovers === 'function') updateSidebarSplitCovers();
@@ -8624,16 +8640,17 @@ window.HomeCache = HomeCache;
 
   var btnRegenMixes = document.getElementById('btn-regen-mixes');
   if (btnRegenMixes) {
-    btnRegenMixes.addEventListener('click', (e) => {
+    btnRegenMixes.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const spMade = document.getElementById('sp-made');
-      if (spMade) spMade._lastHomeSig = '';
-      state._mixesLastFailedAt = 0;
-      if (btnRegenMixes.disabled) return;
+      if (btnRegenMixes.disabled || state.mixesBusy) return;
       btnRegenMixes.disabled = true;
-      Promise.allSettled([fetchPersonalVibe(true), generateDailyMixes(true)]).finally(() => {
+      state._mixesLastFailedAt = 0;
+      try {
+        await Promise.allSettled([fetchPersonalVibe(true), generateDailyMixes(true)]);
+        await renderMadeForYou(true);
+      } finally {
         btnRegenMixes.disabled = false;
-      });
+      }
     });
   }
 

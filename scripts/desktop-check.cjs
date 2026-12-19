@@ -424,6 +424,12 @@ app.on('browser-window-created', (_,win) => {
           for(let n=0;n<60 && !starts.length;n++) await wait(100);
           if (!starts[0]?.includes('123456789')) throw Error('incorrect stream after confirming preview');
           if(!confirmed.paused || confirmed.getAttribute('src') || main.paused) throw Error('preview did not hand off to player');
+          // Let the version confirmation clear before the next mini-player hit test.
+          const deadline = Date.now() + 5000;
+          while (document.querySelector('#toast-container .toast-row.success')) {
+            if (Date.now() >= deadline) throw Error('Version confirmation did not clear');
+            await wait(50);
+          }
           const saved=JSON.parse(localStorage.getItem('devsize_playlists'))[0].tracks[0];
           return [queries[0],queries[1]?.[0],saved.title,saved.id,state.queue[0].id,
             document.querySelector('audio').currentSrc.includes('123456789'),dialog.open];
@@ -465,6 +471,8 @@ app.on('browser-window-created', (_,win) => {
         const placed = win.getBounds();
         assert.ok(Math.abs(area.x + area.width - placed.x - placed.width - 16) <= 1, 'Right mini-player margin');
         assert.ok(Math.abs(area.y + area.height - placed.y - placed.height - 16) <= 1, 'Bottom mini-player margin');
+        // Test one-pixel corners at 1:1 zoom so Chromium hit tests use whole pixels.
+        win.webContents.setZoomFactor(1);
         for (const [width,height] of [[360,64],[260,64],[546,204],[820,240],[420,64]]) {
           win.setSize(width,height);
           const mini = await inspect();
@@ -484,6 +492,25 @@ app.on('browser-window-created', (_,win) => {
                   rect.width < 24 || document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2)?.closest('button') !== button) {
                 throw new Error(id + ' has wrong visibility at ' + innerWidth);
               }
+            }
+            const controls = [...document.querySelectorAll(
+              '#btn-toggle-fav, #btn-picked-dislike, #playbar .playback-controls button'
+            )].filter(button => button.getClientRects().length);
+            let previousRight = controls[0].getBoundingClientRect().left;
+            for (const button of controls) {
+              const rect = button.getBoundingClientRect();
+              const size = innerWidth <= 360 ? 32 : 36;
+              if (rect.width < size || rect.height < size || Math.abs(rect.left - previousRight) > 0.5) {
+                throw new Error(button.id + ' has a small or separated target at ' + innerWidth);
+              }
+              for (const x of [rect.left + 1, rect.right - 1]) {
+                for (const y of [rect.top + 1, rect.bottom - 1]) {
+                  if (document.elementFromPoint(x, y)?.closest('button') !== button) {
+                    throw new Error(button.id + ' missed corner at ' + [x, y]);
+                  }
+                }
+              }
+              previousRight = rect.right;
             }
             const back = document.getElementById('btn-mini-player-back');
             const r = back.getBoundingClientRect();

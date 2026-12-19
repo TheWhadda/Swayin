@@ -605,10 +605,12 @@ function getSavedTrackSource(artist, title) {
   const key = metaKey(artist, title);
   if (!key) return null;
   if (!trackMetadataIndex.__sources || typeof trackMetadataIndex.__sources !== 'object') return null;
+  const usable = entry => entry && matchMeta(entry.artist, entry.title, artist, title) &&
+    !hasUnrequestedEdit(title, artist, entry.sourceMeta);
   const direct = trackMetadataIndex.__sources[key];
-  if (direct && matchMeta(direct.artist, direct.title, artist, title)) return direct;
+  if (usable(direct)) return direct;
   for (const val of Object.values(trackMetadataIndex.__sources)) {
-    if (val && matchMeta(val.artist, val.title, artist, title)) return val;
+    if (usable(val)) return val;
   }
   return null;
 }
@@ -971,8 +973,10 @@ function cleanTrackId(id) {
 async function findCachedFile(trackId) {
   const cleanId = cleanTrackId(trackId);
   if (!cleanId) return null;
+  const skipCache = skipAutomaticEdit(trackMetadataIndex[cleanId]);
   const extensions = ['.opus', '.webm', '.m4a', '.mp3'];
   for (const ext of extensions) {
+    if (skipCache) break;
     const filePath = path.join(CACHE_DIR, `${cleanId}${ext}`);
     try {
       const stat = await fs.promises.stat(filePath);
@@ -1004,7 +1008,7 @@ function findCachedFileByMeta(title, artist) {
   if (!metaKey(artist, title)) return null;
   const extensions = ['.opus', '.webm', '.m4a', '.mp3'];
   const metaCacheId = getMetaCacheId(artist, title);
-  if (metaCacheId) {
+  if (metaCacheId && !skipAutomaticEdit(trackMetadataIndex[metaCacheId])) {
     for (const ext of extensions) {
       const fp = path.join(CACHE_DIR, `${metaCacheId}${ext}`);
       try {
@@ -1013,7 +1017,7 @@ function findCachedFileByMeta(title, artist) {
     }
   }
   const savedSrc = getSavedTrackSource(artist, title);
-  if (savedSrc && savedSrc.resolvedId) {
+  if (savedSrc?.resolvedId && !skipAutomaticEdit(trackMetadataIndex[cleanTrackId(savedSrc.resolvedId)])) {
     const cleanSaved = cleanTrackId(savedSrc.resolvedId);
     for (const ext of extensions) {
       const fp = path.join(CACHE_DIR, `${cleanSaved}${ext}`);
@@ -1024,7 +1028,7 @@ function findCachedFileByMeta(title, artist) {
   }
   for (const [cid, meta] of Object.entries(trackMetadataIndex)) {
     if (cid === '__sources' || !meta) continue;
-    if (!meta.manualYouTube && !meta.manualSoundCloud && matchMeta(meta.artist, meta.title, artist, title)) {
+    if (!meta.manualYouTube && !meta.manualSoundCloud && matchMeta(meta.artist, meta.title, artist, title) && !skipAutomaticEdit(meta)) {
       for (const ext of extensions) {
         const fp = path.join(CACHE_DIR, `${cid}${ext}`);
         try {
@@ -3138,7 +3142,9 @@ async function cacheResolvedStreamToDisk(rawStreamUrl, primaryCleanId, secondary
   const metaCacheId = (meta.manualYouTube || meta.manualSoundCloud) ? '' : getMetaCacheId(meta.artist, meta.title);
   const ids = Array.from(new Set([cleanTrackId(primaryCleanId), cleanTrackId(secondaryCleanId), metaCacheId].filter(Boolean)));
   if (!ids.length || !rawStreamUrl) return;
-  const mainId = ids[0];
+  // Keep the old file separate even when the new stream uses another extension.
+  const mainId = ids.find(cid => !skipAutomaticEdit(trackMetadataIndex[cid]));
+  if (!mainId) return;
   for (const cid of ids) {
     if (downloadingSet.has(cid) || await findCachedFile(cid)) return;
   }
@@ -6001,6 +6007,10 @@ async function handleTrending(req, res) {
 }
 
 const STREAM_VARIANT_MARKERS = [
+  'bass boost',
+  'acoustic',
+  'live at',
+  'live performance',
   'remix',
   'rmx',
   'nightcore',
@@ -6033,13 +6043,22 @@ function getNextCycleSource(prevSource) {
   return SOURCE_CYCLE_ORDER[(idx + 1) % SOURCE_CYCLE_ORDER.length];
 }
 
-function textHasVariantMarker(normStr, tokens, marker) {
-  if (!normStr) return false;
-  if (/[\u3040-\u30ff\u3400-\u9fff]/.test(marker)) {
-    return normStr.includes(marker);
-  }
-  const padded = ' ' + tokens.join(' ') + ' ';
-  return padded.includes(' ' + marker + ' ');
+function hasUnrequestedEdit(title, artist, source) {
+  if (!source?.title) return false;
+  const normalized = value => ' ' + normalizeSearch(value).normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\bbass ?boost(?:ed)?\b/g, 'bass boost') + ' ';
+  const channel = source.artist || source.author || source.uploader || source.channel || '';
+  const requested = normalized(title) + normalized(artist);
+  const candidate = normalized(source.title) + normalized(channel);
+  return STREAM_VARIANT_MARKERS.some(marker => {
+    const phrase = /[\u3040-\u30ff\u3400-\u9fff]/.test(marker) ? marker : ' ' + marker + ' ';
+    return candidate.includes(phrase) && !requested.includes(phrase);
+  });
+}
+
+function skipAutomaticEdit(meta) {
+  return meta?.isAutoCache && !meta.manualYouTube && !meta.manualSoundCloud &&
+    hasUnrequestedEdit(meta.title, meta.artist, meta.sourceMeta);
 }
 
 function scoreStreamCandidate(targetTitle, targetArtist, targetDur, cand) {
@@ -6110,19 +6129,7 @@ function scoreStreamCandidate(targetTitle, targetArtist, targetDur, cand) {
     }
   }
 
-  const reqFullText = `${targetTitle || ''} ${rawTargetArtist}`;
-  const reqFullNorm = normalizeSearch(reqFullText).normalize('NFC');
-  const reqFullTokens = [...targetTitleTokens, ...targetArtistTokens];
-  const candFullText = `${cand.title || ''} ${strippedCandAuthor}`;
-  const candFullNorm = normalizeSearch(candFullText).normalize('NFC');
-  const candFullTokens = [...candTitleTokens, ...candAuthorTokens];
-
-  for (const marker of STREAM_VARIANT_MARKERS) {
-    const reqHasMarker = textHasVariantMarker(reqFullNorm, reqFullTokens, marker);
-    if (!reqHasMarker && textHasVariantMarker(candFullNorm, candFullTokens, marker)) {
-      score -= 80;
-    }
-  }
+  if (hasUnrequestedEdit(targetTitle, targetArtist, cand)) return -999;
 
   const tDur = Number(targetDur) || 0;
   const cDur = Number(cand.duration) || 0;
@@ -6165,7 +6172,9 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   let inflightWaiters = 0;
   let releaseInflightOnTimeout = null;
   const activeYtDlps = new Set();
+  let extractionStopped = false;
   const stopActiveYtDlps = () => {
+    extractionStopped = true;
     for (const proc of activeYtDlps) {
       if (!proc.killed) proc.kill('SIGKILL');
     }
@@ -6189,13 +6198,13 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   });
   const runYtDlp = (args, limit, extraOpts = {}) => {
     const remaining = deadlineAt - Date.now();
-    if (timedOut || remaining <= 0) return Promise.reject(new Error('Stream resolution timed out'));
+    if (extractionStopped || timedOut || remaining <= 0) return Promise.reject(new Error('Stream resolution timed out'));
     return executeYtDlp(args, Math.max(1, Math.min(limit, remaining)), {
       ...extraOpts,
       onChild: (proc) => {
         activeYtDlps.add(proc);
         proc.once('close', () => activeYtDlps.delete(proc));
-        if (timedOut) proc.kill('SIGKILL');
+        if (extractionStopped || timedOut) proc.kill('SIGKILL');
       }
     });
   };
@@ -6524,18 +6533,30 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     const resolveYtCandidateStream = async (candId) => {
       const vid = extractYtIdFromAny(candId);
       if (!vid) return null;
-      let s = null;
-      if (!forceYtDlp) {
-        try {
-          s = await getVr(vid, quality);
-          if (s) return s;
-        } catch (_) {}
-      }
+      if (forceYtDlp) return resolveYtCandidateStreamDlp(vid);
+      const native = getVr(vid, quality).catch(() => null);
+      if (!manualYouTube) return (await native) || resolveYtCandidateStreamDlp(vid);
+
+      // Start the fallback early enough to fit the deadline, keeping both
+      // exact-ID lookups eligible until one returns a playable stream.
+      let timer;
+      const delay = new Promise(resolve => {
+        timer = setTimeout(resolve, Math.min(5000, timeoutSec * 250));
+      });
+      const first = await Promise.race([native, delay]);
+      clearTimeout(timer);
+      if (first) return first;
+      const playable = url => url || Promise.reject(new Error('No stream'));
       try {
-        s = await resolveYtCandidateStreamDlp(vid);
-        if (s) return s;
-      } catch (_) {}
-      return null;
+        return await Promise.any([
+          native.then(playable),
+          resolveYtCandidateStreamDlp(vid).then(playable)
+        ]);
+      } catch {
+        return null;
+      } finally {
+        stopActiveYtDlps();
+      }
     };
 
     const resolveScCandidateStream = async (candUrl, candId) => {
@@ -7889,7 +7910,7 @@ async function handleLocalTrack(req, res, trackId) {
   }
   if (!filePath) {
     for (const [cid, meta] of Object.entries(trackMetadataIndex)) {
-      if (cid === '__sources' || !meta) continue;
+      if (cid === '__sources' || !meta || skipAutomaticEdit(meta)) continue;
       if (cid === cleanId || (meta.id && cleanTrackId(meta.id) === cleanId) || (meta.title && cleanTrackId(meta.title) === cleanId)) {
         const extensions = ['.opus', '.webm', '.m4a', '.mp3'];
         for (const ext of extensions) {
@@ -16019,6 +16040,7 @@ async function requestHandler(req, res) {
           const stat = await fs.promises.stat(path.join(CACHE_DIR, file));
           totalBytes += stat.size;
           const meta = trackMetadataIndex[cleanId] || {};
+          if (skipAutomaticEdit(meta)) continue;
           tracks.push({
             id: meta.id || cleanId,
             cleanId: cleanId,

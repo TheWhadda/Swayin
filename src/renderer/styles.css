@@ -8518,7 +8518,9 @@ body.mini .playbar {
   display: grid !important;
   grid-template-columns: 42px minmax(0, 1fr) auto auto auto !important;
   grid-template-rows: 1fr !important;
-  column-gap: 10px !important;
+  --mini-target: 36px;
+  --mini-text-padding: 12px;
+  column-gap: 0 !important;
   row-gap: 0 !important;
   align-items: center !important;
   background-color: var(--mini-bg-color, #181818) !important;
@@ -8647,7 +8649,7 @@ body.mini .playbar-left .track-meta {
   justify-content: center !important;
   gap: 2px !important;
   margin: 0 !important;
-  padding: 0 2px !important;
+  padding: 0 var(--mini-text-padding) !important;
   position: relative !important;
   z-index: 1 !important;
   -webkit-app-region: drag !important;
@@ -8709,6 +8711,28 @@ body.mini .track-artist .track-source-badge {
   display: none !important;
 }
 
+/* Keep the whole square clickable, including corners and the space between icons. */
+body.mini #btn-toggle-fav,
+body.mini #btn-picked-dislike,
+body.mini .playback-controls :is(.control-btn, .play-pause-wrapper, .btn-play-pause) {
+  width: var(--mini-target) !important;
+  height: var(--mini-target) !important;
+  min-width: var(--mini-target) !important;
+  min-height: var(--mini-target) !important;
+  border-radius: 0 !important;
+  transform: none !important;
+}
+
+/* The global button::after extends 10px into neighboring buttons. */
+body.mini #playbar button::after {
+  pointer-events: none;
+}
+
+body.mini .playback-controls :is(.play-pause-wrapper, .btn-play-pause) {
+  min-width: 34px !important;
+  min-height: 34px !important;
+}
+
 body.mini #btn-toggle-fav {
   grid-column: 3 !important;
 }
@@ -8723,13 +8747,8 @@ body.mini #btn-picked-dislike {
   display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
-  width: 30px !important;
-  height: 30px !important;
-  min-width: 30px !important;
-  min-height: 30px !important;
   padding: 0 !important;
   margin: 0 !important;
-  border-radius: 8px !important;
   background: transparent !important;
   border: none !important;
   outline: none !important;
@@ -8790,10 +8809,8 @@ body.mini #btn-mini-player-back:focus-visible {
 @media (max-width: 360px) {
   body.mini .playbar {
     padding-inline: 6px !important;
-    column-gap: 3px !important;
-  }
-  body.mini #playbar .playback-controls {
-    gap: 0 !important;
+    --mini-target: 32px;
+    --mini-text-padding: 5px;
   }
 }
 
@@ -8815,7 +8832,7 @@ body.mini .playback-controls {
   grid-row: 1 !important;
   display: flex !important;
   align-items: center !important;
-  gap: 2px !important;
+  gap: 0 !important;
   justify-self: end !important;
   flex: none !important;
   flex-shrink: 0 !important;
@@ -8826,12 +8843,7 @@ body.mini .playback-controls {
 }
 
 body.mini .playback-controls .control-btn {
-  width: 30px !important;
-  height: 30px !important;
-  min-width: 30px !important;
-  min-height: 30px !important;
   padding: 0 !important;
-  border-radius: 8px !important;
   background: transparent !important;
   border: none !important;
   outline: none !important;
@@ -8852,10 +8864,6 @@ body.mini .playback-controls .control-btn:hover {
 }
 
 body.mini .playback-controls .play-pause-wrapper {
-  width: 34px !important;
-  height: 34px !important;
-  min-width: 34px !important;
-  min-height: 34px !important;
   display: flex !important;
   align-items: center !important;
   justify-content: center !important;
@@ -8863,13 +8871,6 @@ body.mini .playback-controls .play-pause-wrapper {
 }
 
 body.mini .playback-controls .btn-play-pause {
-  width: 34px !important;
-  height: 34px !important;
-  min-width: 34px !important;
-  min-height: 34px !important;
-  max-width: 34px !important;
-  max-height: 34px !important;
-  border-radius: 10px !important;
   background: rgba(255, 255, 255, 0.14) !important;
   color: #ffffff !important;
   border: none !important;
@@ -31840,4 +31841,16 @@ html body .favorites-heart-cover svg path {
 #update-channel label {
   gap: 5px;
   cursor: pointer;
+}
+
+#btn-regen-mixes:disabled {
+  cursor: progress;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #btn-regen-mixes:disabled svg {
+    animation: mix-refresh 0.9s linear infinite;
+  }
+}
+@keyframes mix-refresh {
+  to { transform: rotate(1turn); }
 }
