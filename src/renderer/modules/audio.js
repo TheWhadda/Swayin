@@ -1662,7 +1662,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
   }
   window.playEditedSource = playEditedSource;
 
-  function createVersionPreview(picker, status) {
+  function createVersionPreview(picker) {
     const host = picker.querySelector('.version-preview');
     const main = el.nativeAudio;
     let active;
@@ -1670,7 +1670,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
     function release() {
       if (!active) return;
-      const {controller, audio, hls, button} = active;
+      const {controller, audio, hls, button, report} = active;
       active = null;
       controller.abort();
       audio.pause();
@@ -1679,7 +1679,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       audio.load();
       host.replaceChildren();
       button.removeAttribute('aria-pressed');
-      status.textContent = '';
+      report('stopped');
     }
 
     function stop(resume = true) {
@@ -1691,7 +1691,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       return shouldResume && !resume;
     }
 
-    async function start(recording, button) {
+    async function start(recording, button, report) {
       if (active?.button === button) {
         stop();
         return;
@@ -1700,7 +1700,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const controller = new AbortController();
       const {signal} = controller;
       const audio = new Audio();
-      active = {controller, audio, button};
+      active = {controller, audio, button, report};
       audio.controls = true;
       audio.preload = 'none';
       audio.controlsList.add('nodownload');
@@ -1708,15 +1708,15 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       audio.volume = Math.min(0.1, state.volume ** 2);
       audio.muted = state.isMuted;
       button.setAttribute('aria-pressed', 'true');
-      status.textContent = t('Loading preview…');
-      const fail = () => {
+      report('loading');
+      const fail = (reason) => {
         if (signal.aborted) return;
         stop();
-        status.textContent = t('Preview unavailable. Try another recording.');
+        report(reason === 'login' ? 'login' : 'error');
       };
       audio.addEventListener('error', fail, {signal});
       audio.addEventListener('ended', () => stop(), {signal});
-      audio.addEventListener('playing', () => { status.textContent = ''; }, {signal});
+      audio.addEventListener('playing', () => report('playing'), {signal});
       main.addEventListener('play', () => { if (!main.paused) stop(); }, {signal});
       const play = () => {
         if (signal.aborted || !picker.open) return;
@@ -1730,14 +1730,14 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       };
       try {
         const params = new URLSearchParams({
-          platform:recording.platform, id:recording.id, url:recording.url, prefetch:'1'
+          platform:recording.platform, id:recording.id, url:recording.url, prefetch:'1',
+          quality:localStorage.getItem('swayin_audio_quality') || 'medium'
         });
         const response = await fetch('http://127.0.0.1:' + state.serverPort +
           '/api/stream-info?' + manualSourceParams(recording) + params, {signal});
-        if (!response.ok) return fail();
         const data = await response.json();
         if (signal.aborted || !picker.open) return;
-        if (!data.success || !data.streamUrl) return fail();
+        if (!response.ok || !data.success || !data.streamUrl) return fail(data.needAuth ? 'login' : 'error');
         if (main.sinkId && audio.setSinkId) await audio.setSinkId(main.sinkId);
         if (signal.aborted || !picker.open) return;
         if (data.isHls && window.Hls && Hls.isSupported()) {
@@ -2193,7 +2193,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
           data = await fetchStreamInfoJson(`${streamInfoUrl}&bust=${Date.now()}`);
         }
         if (currentToken !== state.loadToken) return;
-        if ((!data || !data.success || !data.streamUrl) && navigator.onLine && !signal.aborted) {
+        if (!data?.needAuth && (!data || !data.success || !data.streamUrl) && navigator.onLine && !signal.aborted) {
           try {
             const retriedData = await fetchStreamInfoJson(`${streamInfoUrl}&bust=${Date.now()}`);
             if (retriedData && retriedData.success && retriedData.streamUrl) {
@@ -2256,6 +2256,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
           showToast('Offline: this track is not available in local cache');
           throw new Error('Offline: track not cached locally');
         }
+        if (data?.needAuth) throw new Error(t('YouTube needs you to sign in.'));
         throw new Error((data && data.error) || 'Failed to extract audio stream');
       }
 

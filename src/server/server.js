@@ -19,7 +19,7 @@ const net = require('net');
 const os = require('os');
 const PORT = 38472;
 let ACTIVE_PORT = PORT;
-const { DATA_DIR, CACHE_DIR, CUSTOM_LYRICS_DIR, LYRICS_DIR, THUMBNAILS_DIR, METADATA_PATH, LIBRARY_DIR, LIBRARY_PATH, ytDlpCommand, resolveDownloadDir, defaultDownloadDir, resolveBinary, clearBinaryCache, cookieJarHasYtLogin } = require('../shared/platform');
+const { DATA_DIR, CACHE_DIR, CUSTOM_LYRICS_DIR, LYRICS_DIR, THUMBNAILS_DIR, METADATA_PATH, LIBRARY_DIR, LIBRARY_PATH, ytDlpCommand, jsRuntime, resolveDownloadDir, defaultDownloadDir, resolveBinary, clearBinaryCache, cookieJarHasYtLogin } = require('../shared/platform');
 
 const YTDLP_AUTO_UPDATE_STAMP = path.join(DATA_DIR, '.ytdlp-auto-update-stamp');
 const YTDLP_AUTO_UPDATE_INTERVAL_MS = 12 * 60 * 60 * 1000;
@@ -928,7 +928,7 @@ function cacheSet(map, key, value, max = MAX_CACHE_ENTRIES) {
 
 let currentAppState = {};
 const sseClients = new Set();
-const YT_DLP_CLIENTS = ['visionos,tv_embedded', 'default,android'];
+const YT_DLP_CLIENTS = ['default', 'visionos'];
 const YT_PLAYER_CLIENTS = ['visionos', 'tv_embedded', 'default', 'android_vr', 'android'];
 const YT_EXTRACTOR_ARGS = 'youtube:player_client=' + YT_PLAYER_CLIENTS.join(',');
 const ytContentLengthByUrl = new Map();
@@ -2820,12 +2820,20 @@ function executeYtDlp(args, timeoutMs = 15000, opts = {}) {
     {
       const home = os.homedir();
       const extra = ['/usr/bin', '/usr/local/bin', path.join(home, '.local/bin'), path.join(home, '.deno/bin'), '/opt/homebrew/bin'];
-      const cur = (cleanEnv.PATH || '').split(path.delimiter).filter(Boolean);
+      // Windows usually exports Path. A second PATH shadows it in child_process.spawn.
+      const pathKey = process.platform === 'win32'
+        ? Object.keys(cleanEnv).find(k => k.toLowerCase() === 'path') || 'PATH' : 'PATH';
+      const cur = (cleanEnv[pathKey] || '').split(path.delimiter).filter(Boolean);
       for (const d of extra) if (!cur.includes(d)) cur.push(d);
-      cleanEnv.PATH = cur.join(path.delimiter);
+      cleanEnv[pathKey] = cur.join(path.delimiter);
     }
     let finalArgs = Array.isArray(args) ? [...args] : [];
     const prependFlags = [];
+    if (opts.youtubeRuntime) {
+      const runtime = jsRuntime();
+      prependFlags.push('--js-runtimes', runtime.spec);
+      Object.assign(cleanEnv, runtime.env);
+    }
     let cookieJarPath = null;
     const cleanupCookieJar = () => {
       if (!cookieJarPath) return;
@@ -6048,6 +6056,11 @@ function hasUnrequestedEdit(title, artist, source) {
   const normalized = value => ' ' + normalizeSearch(value).normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, ' ')
     .replace(/\bbass ?boost(?:ed)?\b/g, 'bass boost') + ' ';
   const channel = source.artist || source.author || source.uploader || source.channel || '';
+  // "Song (Original artist)" uploaded by a different performer is a common cover credit.
+  const credit = source.title.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+  if (credit && artist && channel && normalized(credit[1]).trim() === normalized(title).trim() &&
+      normalized(credit[2]).trim() === normalized(artist).trim() &&
+      !normalized(stripYoutubeTopic(channel).replace(/vevo$/i, '')).includes(' ' + normalized(artist).trim() + ' ')) return true;
   const requested = normalized(title) + normalized(artist);
   const candidate = normalized(source.title) + normalized(channel);
   return STREAM_VARIANT_MARKERS.some(marker => {
@@ -6167,6 +6180,7 @@ function buildIntactSearchQueries(artist, title, fallbackQuery = '') {
 }
 
 async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube', title = '', artist = '', duration = 0, thumbnail = '', timeoutSec = 20) {
+  let needYtAuth = false;
   const deadlineAt = Date.now() + timeoutSec * 1000;
   let timedOut = false;
   let inflightWaiters = 0;
@@ -6185,7 +6199,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     if (typeof releaseInflightOnTimeout === 'function') releaseInflightOnTimeout();
     if (!res.writableEnded) {
       res.writeHead(504, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: false, error: 'Stream resolution timed out' }));
+      res.end(JSON.stringify({ success: false, needAuth:needYtAuth, error: 'Stream resolution timed out' }));
     }
   }, timeoutSec * 1000);
   deadlineTimer.unref();
@@ -6382,7 +6396,6 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   }
 
   let streamUrl = null;
-  let needYtAuth = false;
   let shareWebUrl = '';
   let resolveInflight;
   let inflightSettled = false;
@@ -6476,7 +6489,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           sourceMeta: effectiveSourceMeta
         });
       }
-      if (cacheKey) streamUrlCache.set(cacheKey, { timestamp: Date.now(), data });
+      if (cacheKey) streamUrlCache.set(cacheKey, { timestamp: Date.now(), data, preview:manualYouTube && isPrefetchReq });
       if (effectiveResolvedId) streamUrlCache.set(String(effectiveResolvedId).toLowerCase() + '_' + quality, { timestamp: Date.now(), data });
       if (cleanId) streamUrlCache.set(cleanId.toLowerCase() + '_' + quality, { timestamp: Date.now(), data });
       if (metaStreamKey) streamUrlCache.set(metaStreamKey, { timestamp: Date.now(), data });
@@ -6497,33 +6510,26 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       const vid = extractYtIdFromAny(candId);
       if (!vid) return null;
       const vUrl = `https://www.youtube.com/watch?v=${vid}`;
-      for (const clientArg of YT_DLP_CLIENTS) {
+      const signedIn = hasYtLoginCookies();
+      // Use the normal authenticated client first. Custom clients may ignore the session.
+      const clients = signedIn ? [null] : YT_DLP_CLIENTS;
+      for (const client of clients) {
+        if (extractionStopped || timedOut) break;
         const args = [
-          '--no-config', '-g', '--no-warnings', '--no-playlist', '--no-check-certificates',
+          '--no-config', '-g', '--no-warnings', '--no-playlist',
           '--socket-timeout', '10', '--retries', '1',
-          '--extractor-args', `youtube:player_client=${clientArg}`,
-          '-f', ytDlpQualityFormat,
-          '--', vUrl
+          ...(client && client !== 'default' ? ['--extractor-args', 'youtube:player_client=' + client] : []),
+          '--check-formats', '-f', ytDlpQualityFormat, '--', vUrl
         ];
         try {
-          const raw = await runYtDlp(args, 12000, { quiet: true, noCookies: true });
-          const lines = raw.trim().split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
-          for (const line of lines) {
-            if (await verifyStreamPlayable(line)) return line;
+          const raw = await runYtDlp(args, 12000, {quiet:true, noCookies:client !== null, youtubeRuntime:true});
+          for (const line of raw.trim().split('\n').map(l => l.trim())) {
+            if (line.startsWith('https://') && await verifyStreamPlayable(line)) return line;
           }
         } catch (err) {
-          const msg = String((err && err.message) || err || '');
-          if (/confirm your age|age-restricted|LOGIN_REQUIRED/i.test(msg) && hasYtLoginCookies()) {
-            try {
-              const retryRaw = await runYtDlp(args, 12000, { quiet: true, noCookies: false });
-              const retryLines = retryRaw.trim().split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
-              for (const line of retryLines) {
-                if (await verifyStreamPlayable(line)) return line;
-              }
-            } catch (_) {}
-          }
-          if (/confirm your age|not a bot|Sign in to confirm|age-restricted|LOGIN_REQUIRED/i.test(msg)) {
+          if (/confirm your age|not a bot|sign in to confirm|age-restricted|LOGIN_REQUIRED/i.test(err.message)) {
             needYtAuth = true;
+            break;
           }
         }
       }
@@ -6541,7 +6547,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       // exact-ID lookups eligible until one returns a playable stream.
       let timer;
       const delay = new Promise(resolve => {
-        timer = setTimeout(resolve, Math.min(5000, timeoutSec * 250));
+        timer = setTimeout(resolve, hasYtLoginCookies() ? 1200 : Math.min(5000, timeoutSec * 250));
       });
       const first = await Promise.race([native, delay]);
       clearTimeout(timer);
@@ -6614,7 +6620,11 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     }
 
     if (!forShare && canUseDirectYtId) {
-      streamUrl = await resolveYtCandidateStream(ytExactId);
+      // Only a recent preview of this exact ID and quality may be handed to playback.
+      const preview = manualYouTube && parsedUrl.query.prefetch !== '1' && streamUrlCache.get(cacheKey);
+      streamUrl = preview?.preview && preview.data.resolvedId === ytExactId &&
+        Date.now() - preview.timestamp < 90000 && !isStreamCacheExpired(preview)
+        ? preview.data.rawStreamUrl : await resolveYtCandidateStream(ytExactId);
       if (streamUrl) {
         const directPlatform = originPlatform === 'youtube' ? 'youtube' : 'ytmusic';
         return sendStreamResponse(streamUrl, ytExactId, {
@@ -6632,7 +6642,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       finishInflight(null);
       if (!res.writableEnded) {
         res.writeHead(502, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({success:false, exact:true, error:'YouTube video unavailable'}));
+        res.end(JSON.stringify({success:false, exact:true, needAuth:needYtAuth, error:'YouTube video unavailable'}));
       }
       return;
     }

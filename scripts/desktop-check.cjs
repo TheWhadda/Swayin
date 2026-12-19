@@ -346,10 +346,17 @@ app.on('browser-window-created', (_,win) => {
         const queries = [];
         let outage = false;
         window.fetch = async (url,...args) => {
+          if (String(url).includes('/api/stream-info?') && new URL(url).searchParams.get('id')==='studio12345')
+            return Response.json({success:false,needAuth:true},{status:502});
           if (!String(url).includes('/api/search?')) return original(url,...args);
           const params = new URL(url).searchParams;
           queries.push([params.get('platform'),params.get('q')]);
           if (outage) return Response.json({success:false},{status:502});
+          if (params.get('platform') === 'ytmusic') return Response.json({tracks:[
+            {id:'other123456',platform:'ytmusic',artist:'Rihanna',title:'Unrelated'},
+            {id:'studio12345',platform:'ytmusic',artist:'Rihanna',title:'The Monster',album:'Studio album',duration:230},
+            {id:'studio12346',platform:'ytmusic',artist:'Rihanna',title:'The Monster',album:'Another album',duration:229}
+          ]});
           if (params.get('platform') === 'youtube') {
             await wait(250);
             return Response.json({tracks:[]});
@@ -371,6 +378,17 @@ app.on('browser-window-created', (_,win) => {
           await wait(350);
           if (status.textContent!==t('No recordings found') || getComputedStyle(status).textAlign!=='center'
             || !parseFloat(getComputedStyle(status.parentElement).borderRadius)) throw Error('missing empty search panel');
+          dialog.querySelector('[value=ytmusic]').click();
+          await wait(100);
+          const matches=dialog.querySelectorAll('.version-results > div');
+          if (matches.length!==2 || !matches[0].textContent.includes('Studio album')) throw Error('missing relevant album editions');
+          matches[0].querySelector('[data-preview]').click();
+          await wait(100);
+          if (!matches[0].querySelector('[role=status]')?.textContent.includes('YouTube') ||
+              !matches[0].querySelector('[data-login]') || !dialog.querySelector('[data-apply]').disabled)
+            throw Error('missing sign-in state on the unavailable recording');
+          matches[1].querySelector('input').click();
+          if (dialog.querySelector('[data-apply]').disabled) throw Error('cannot choose another recording');
           outage=true;
           dialog.querySelector('[value=soundcloud]').click();
           await wait(100);
