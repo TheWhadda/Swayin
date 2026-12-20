@@ -83,6 +83,10 @@ for (const signedIn of [false,true]) test('YouTube preview with sign-in ' + sign
     assert.equal(auth.opts.youtubeRuntime,true);
     const count = attempts.length;
     ctx.isStreamCacheExpired = () => false;
+    const replay = Object.assign(new EventEmitter(),{writeHead(){},end(s){this.writableEnded=true;this.emit('finish');result=JSON.parse(s);}});
+    await ctx.handleStreamInfo({url:'/api/stream-info?platform=youtube&manualYouTube=1&prefetch=1'},replay,'',id);
+    assert.equal(result.resolvedId,id);
+    assert.equal(attempts.length,count,'replaying a fresh exact preview should reuse its verified stream');
     const play = Object.assign(new EventEmitter(),{writeHead(){},end(s){this.writableEnded=true;this.emit('finish');result=JSON.parse(s);}});
     await ctx.handleStreamInfo({url:'/api/stream-info?platform=youtube&manualYouTube=1'},play,'',id,'youtube','Song','Artist');
     assert.equal(result.resolvedId,id);
@@ -129,12 +133,13 @@ test('a stalled extractor for the first edition cannot block another studio matc
 
 for (const slow of [false,true]) test('exact preview recovers with a ' + (slow?'slow':'stalled') + ' native lookup', async () => {
   const id = 'abcdefghijk';
+  const delays = [];
   const ctx = {...fixture(), sourceCycleState:new Map(), require, ACTIVE_PORT:38472, normalizeSoundCloudUrl:x=>x,
     streamUrlCache:new Map(),streamInfoInflight:new Map(),scStreamMetaByUrl:new Map(),
     hasYtLoginCookies:()=>false, boundMap(){},getVr:async()=>new Promise(resolve=>{if(slow) setTimeout(()=>resolve("https://example.org/native"),10);}), YT_DLP_CLIENTS:['fixture'],
     executeYtDlp:async args=>!slow && args.at(-1).endsWith('v='+id)?'https://example.org/song':'',
     verifyStreamPlayable:async()=>true,clearTimeout,
-    setTimeout:(fn,ms)=>setTimeout(fn,ms>=20000?80:1)};
+    setTimeout:(fn,ms)=>{delays.push(ms);return setTimeout(fn,ms>=20000?80:1);}};
   vm.runInNewContext(section('function isStrictYtVideoId(', 'function isStreamCacheExpired(') +
     section('async function handleStreamInfo(', 'function upgradeArtworkUrl'),ctx);
   const result = await new Promise((resolve,reject)=>{
@@ -142,5 +147,22 @@ for (const slow of [false,true]) test('exact preview recovers with a ' + (slow?'
     ctx.handleStreamInfo({url:'/api/stream-info?platform=youtube&manualYouTube=1&prefetch=1'},res,'',id).catch(reject);
   });
   assert.equal(result.resolvedId,id,JSON.stringify(result));
+  assert.equal(delays.find(ms=>ms<10000),1200,'a stalled native lookup starts the fallback after 1.2 seconds');
   assert.equal(result.rawStreamUrl, slow?'https://example.org/native':'https://example.org/song');
+});
+
+test('near-end prefetch replaces a cached URL that expires before the transition', async () => {
+  const id = 'abcdefghijk';
+  const expiring = 'https://example.org/song?expire=' + (Math.floor(Date.now()/1000)+10);
+  const updated = 'https://example.org/song?expire=' + (Math.floor(Date.now()/1000)+3600);
+  const ctx = {...fixture(), require, ACTIVE_PORT:38472, normalizeSoundCloudUrl:x=>x,
+    boundMap(){},sourceCycleState:new Map(),scStreamMetaByUrl:new Map(),streamInfoInflight:new Map(),
+    streamUrlCache:new Map([[id+'_medium',{timestamp:Date.now(),data:{rawStreamUrl:expiring}}]]),
+    getVr:async()=>updated,findDownloadedFile:async()=>null,clearTimeout,setTimeout};
+  vm.runInNewContext(section('function isStrictYtVideoId(', 'function evictStreamCache(') +
+    section('async function handleStreamInfo(', 'function upgradeArtworkUrl'),ctx);
+  let result;
+  const res = Object.assign(new EventEmitter(),{writeHead(){},end(s){this.writableEnded=true;this.emit('finish');result=JSON.parse(s);}});
+  await ctx.handleStreamInfo({url:'/api/stream-info?platform=youtube&prefetch=1&nearEnd=1'},res,'',id);
+  assert.equal(result.rawStreamUrl,updated);
 });
