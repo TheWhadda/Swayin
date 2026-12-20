@@ -6550,10 +6550,9 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       if (!vid) return null;
       if (forceYtDlp) return resolveYtCandidateStreamDlp(vid);
       const native = getVr(vid, quality).catch(() => null);
-      if (!manualYouTube) return (await native) || resolveYtCandidateStreamDlp(vid);
 
-      // Start the fallback early enough to fit the deadline, keeping both
-      // exact-ID lookups eligible until one returns a playable stream.
+      // Give the primary lookup a head start for the same recording, then
+      // let either lookup supply the stream for playback or preview.
       let timer;
       const delay = new Promise(resolve => {
         timer = setTimeout(resolve, 1200);
