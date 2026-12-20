@@ -1,5 +1,6 @@
 const { app, BrowserWindow, dialog, ipcMain, screen, shell, Tray, Menu, nativeImage, globalShortcut, powerMonitor, session, safeStorage } = require('electron');
 const { createWindowButtonSettings, bindMiniOnAppSwitch } = require('./window-buttons');
+const windowsMini = process.platform === 'win32' ? require('./windows-mini') : null;
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -690,7 +691,7 @@ function runGUI(allowMulti, setupWindow) {
       bindMiniOnAppSwitch(win, () => win === mainWindow && windowStateReady &&
         !isQuitting && !isMiniWindow && !isTransitioningAutoMini &&
         windowButtons.miniOnAppSwitchEnabled() && win.webContents.getURL().endsWith('/index.html'),
-      () => enterMiniWindow(true));
+      () => enterMiniWindow(true, { preserveFocus: true }));
       const WM_WINDOWPOSCHANGED = 0x0047;
       let pending = false;
       // A native z-order change can clear WS_EX_TOPMOST without leaving mini mode.
@@ -1887,6 +1888,7 @@ function runGUI(allowMulti, setupWindow) {
         : null;
       let initialMiniBounds = null;
       let preMiniDisplayId;
+      let preMiniShellStyle;
 
       function pinMiniWindow(win) {
         // Electron's default floating level follows Shell_TrayWnd, even when it isn't topmost.
@@ -1906,7 +1908,7 @@ function runGUI(allowMulti, setupWindow) {
         initialMiniBounds = mainWindow.getBounds();
       }
 
-      function enterMiniWindow(auto = false) {
+      function enterMiniWindow(auto = false, { preserveFocus = false } = {}) {
         if (!mainWindow || mainWindow.isDestroyed()) return false;
         if (isMiniWindow) return true;
         // unmaximize can synchronously persist the still full-sized window.
@@ -1919,7 +1921,11 @@ function runGUI(allowMulti, setupWindow) {
           : mainWindow.getBounds();
         const source = screen.getDisplayMatching(mainWindow.isMinimized() ? preMiniBounds : mainWindow.getBounds());
         preMiniDisplayId = source.id;
-        if (preMiniMaximized) mainWindow.unmaximize();
+        if (preMiniMaximized) {
+          if (preserveFocus && windowsMini) windowsMini.unmaximizeInactive(mainWindow);
+          else mainWindow.unmaximize();
+        }
+        preMiniShellStyle = windowsMini?.setMiniStyle(mainWindow, true);
         if (TRANSPARENT_WINDOW) {
           try { mainWindow.setBackgroundColor('#00000000'); } catch (_) {}
         }
@@ -1956,6 +1962,7 @@ function runGUI(allowMulti, setupWindow) {
         isMiniWindow = false;
         isAutoMiniWindow = false;
         preMiniLyricsH = null;
+        windowsMini?.setMiniStyle(mainWindow, false, preMiniShellStyle);
         mainWindow.setAlwaysOnTop(false);
         if (TRANSPARENT_WINDOW) {
           try { mainWindow.setBackgroundColor('#000000'); } catch (_) {}

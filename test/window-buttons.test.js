@@ -104,7 +104,7 @@ test('switching apps opens mini only if the opt-in still applies after the nativ
   assert.equal(entries, 0, 'returned before switching completed');
 
   for (const [method, excludedValue] of [
-    ['isFocused', true], ['isMinimized', true], ['isMaximized', true], ['isFullScreen', true],
+    ['isFocused', true], ['isMinimized', true], ['isFullScreen', true],
     ['isVisible', false], ['isEnabled', false], ['isDestroyed', true],
     ['getChildWindows', [{ isVisible: () => true }]],
   ]) {
@@ -120,4 +120,9 @@ test('switching apps opens mini only if the opt-in still applies after the nativ
   assert.equal(entries, 0, 'wait for Windows to finish deactivating');
   await afterWindowMessage();
   assert.equal(entries, 1, 'switched away');
+
+  win.isMaximized = () => true;
+  message(deactivated);
+  await afterWindowMessage();
+  assert.equal(entries, 2, 'also switched away from a maximized window');
 });

@@ -68,6 +68,17 @@ function windowSession(windowStatePath, displays, initial=false) {
     }
   };
   const context={mainWindow,process:{platform:'win32'},isMiniWindow:false,TRANSPARENT_WINDOW:false,
+    windowsMini: {
+      unmaximizeInactive(win) {
+        context.restoredWithoutActivation = true;
+        win.unmaximize();
+      },
+      setMiniStyle(_win, mini, previousStyle) {
+        if (!mini) assert.equal(previousStyle, 0x40000);
+        context.miniShellStyle = mini;
+        return 0x40000;
+      },
+    },
     fs,path:require('node:path'),windowStatePath,windowStateReady:true,windowStateSaveTimer:null,
     lastNormalBounds:normal,lastIsMaximized:initial,clearTimeout,setTimeout,
     screen:{getPrimaryDisplay:()=>displays[0],getAllDisplays:()=>displays,
@@ -90,6 +101,19 @@ function windowProfile(t) {
 const primary={id:1,workArea:{x:0,y:0,width:1920,height:1040}};
 const secondary={id:2,workArea:{x:-1280,y:40,width:1280,height:960}};
 const normal={x:70,y:20,width:1000,height:700};
+
+test('switching apps restores a maximized window without activation and hides mini from Alt+Tab', t => {
+  const context = windowSession(windowProfile(t), [primary], true);
+  context.enterMiniWindow(true, { preserveFocus: true });
+  assert.equal(context.restoredWithoutActivation, true);
+  assert.equal(context.miniShellStyle, true);
+  assert.equal(context.mainWindow.isMaximized(), false);
+  assert.equal(context.mainWindow.isAlwaysOnTop(), true);
+
+  context.exitMiniWindow();
+  assert.equal(context.miniShellStyle, false);
+  assert.equal(context.mainWindow.isMaximized(), true);
+});
 
 test('mini and main windows retain independent bounds and maximized state',t=>{
   for (const initial of [true,false]) {
