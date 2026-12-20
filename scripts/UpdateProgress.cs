@@ -12,7 +12,7 @@ internal sealed class UpdateProgress : Form
 
     private UpdateProgress(Process installer)
     {
-        Text = "Обновление Swayin";
+        Text = "Installing update…";
         AccessibleName = Text;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.CenterScreen;
@@ -46,8 +46,8 @@ internal sealed class UpdateProgress : Form
         using (var title = new Font("Segoe UI", 21, FontStyle.Bold, GraphicsUnit.Pixel))
         using (var subtitle = new Font("Segoe UI", 15, GraphicsUnit.Pixel))
         {
-            g.DrawString("Обновляем Swayin", title, Brushes.White, 25, 21);
-            g.DrawString("Плеер откроется автоматически", subtitle, Brushes.LightGray, 26, 56);
+            g.DrawString(Text, title, Brushes.White, 25, 21);
+            g.DrawString("Swayin will reopen automatically.", subtitle, Brushes.LightGray, 26, 56);
         }
         // NSIS does not expose a byte count during silent extraction.
         double phase = clock.Elapsed.TotalSeconds * Math.PI;

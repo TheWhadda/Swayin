@@ -3384,7 +3384,10 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
                     <span id="about-version" style="font-size: calc(12px * var(--font-scale, 1)); color: var(--md-sys-color-outline);">Version 1.0.0</span>
                   </div>
                 </div>
-                <button class="btn-pill-primary" id="btn-check-updates" style="padding: 6px 14px;">Check for updates</button>
+                <button class="btn-pill-primary" id="btn-check-updates" style="padding: 6px 14px;">
+                  <svg id="check-updates-spinner" class="swayin-g-spinner sm hidden" style="margin-right:8px;" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" pathLength="100" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+                  <span id="check-updates-label" data-i18n>Check for updates</span>
+                </button>
               </div>
             </div>
 
@@ -4832,17 +4835,17 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     </div>
   </div>
 
-  <div class="modal-backdrop ota-update-backdrop hidden" id="update-modal">
+  <dialog class="ota-update-backdrop" id="update-modal" aria-labelledby="update-available-heading">
     <div class="ota-update-sheet" id="update-sheet-card">
       <div class="ota-modal-head">
         <div class="ota-modal-title-row">
-          <h3 class="ota-modal-title" data-i18n>New version available</h3>
+          <h2 class="ota-modal-title" id="update-available-heading" data-i18n>Update available</h2>
           <span class="ota-update-version" id="update-version-badge">v1.0.0</span>
         </div>
         <span class="ota-update-time hidden" id="update-release-time">Just now</span>
       </div>
       <a class="ota-changelog-link" id="update-changelog-link" href="https://github.com/TheWhadda/Swayin/releases" target="_blank" rel="noopener noreferrer">
-        <span data-i18n>View changelog</span>
+        <span data-i18n>View release notes</span>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
       </a>
       <div class="ota-update-body hidden" id="update-body-grid" style="display:none !important;">
@@ -4856,15 +4859,15 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
         <span class="update-progress-label" id="update-progress-label">0%</span>
       </div>
       <div class="ota-update-actions">
-        <button class="ota-btn-ignore" id="btn-update-later" type="button" data-i18n>Later</button>
-        <button class="ota-btn-update" id="btn-update-now" type="button" data-i18n>Update</button>
+        <button class="ota-btn-ignore" id="btn-update-later" type="button" autofocus data-i18n>Later</button>
+        <button class="ota-btn-update" id="btn-update-now" type="button" data-i18n>Install and restart</button>
       </div>
     </div>
     <div class="ota-center-spinner hidden" id="update-center-spinner">
       <svg class="swayin-g-spinner lg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" pathLength="100" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
-      <span class="ota-spinner-label" id="update-spinner-label" data-i18n>Updating Swayin...</span>
+      <span class="ota-spinner-label" id="update-spinner-label" data-i18n>Installing update…</span>
     </div>
-  </div>
+  </dialog>
 
   <div class="modal-backdrop hidden" id="sync-mode-overlay">
     <div class="settings-card sync-mode-card">
@@ -5263,14 +5266,14 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
 
   <dialog id="player-update" aria-labelledby="update-heading" aria-describedby="update-warning">
     <form method="dialog">
-      <h2 id="update-heading">Обновление готово</h2>
+      <h2 id="update-heading" data-i18n>Update ready</h2>
       <p id="update-warning">
-        <strong>Установить Swayin <span></span>?</strong><br>
-        Плеер перезапустится, и музыка прервётся.
+        <strong>Swayin <bdi id="update-target-version"></bdi></strong><br>
+        <span data-i18n>Swayin will restart and interrupt playback.</span>
       </p>
       <footer>
-        <button class="btn-outline-pill" value="later" autofocus>Позже</button>
-        <button class="btn-pill-primary" value="install">Установить и перезапустить</button>
+        <button class="btn-outline-pill" value="later" autofocus data-i18n>Later</button>
+        <button class="btn-pill-primary" value="install" data-i18n>Install and restart</button>
       </footer>
     </form>
   </dialog>
@@ -5278,7 +5281,7 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
     const updateDialog = document.getElementById('player-update');
     updateDialog.addEventListener('keydown', event => event.stopPropagation());
     window.confirmPlayerUpdate = version => {
-      updateDialog.querySelector('#update-warning span').textContent = version;
+      updateDialog.querySelector('#update-target-version').textContent = version;
       updateDialog.returnValue = 'later';
       updateDialog.showModal();
       return new Promise(resolve => {
