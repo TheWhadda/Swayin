@@ -67,6 +67,23 @@ app.on('browser-window-created', (_, win) => {
         if (check.status === 'rejected') console.error(check.reason);
       }
       if (checks.some(check => check.status === 'rejected')) return app.exit(1);
+      const autoMini = await run(`(async () => {
+        const row = document.getElementById('window-action-mini-on-app-switch-row');
+        const toggle = document.getElementById('window-action-mini-on-app-switch');
+        if (window.electronAPI.platform !== 'win32') return row.classList.contains('hidden');
+        const initial = [row.classList.contains('hidden'), toggle.disabled, toggle.checked];
+        const set = async checked => {
+          toggle.click();
+          for (let i = 0; i < 100; i++) {
+            const settings = await window.electronAPI.getWindowButtons();
+            if (settings.miniOnAppSwitch === checked) return settings.miniOnAppSwitch;
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          throw Error('App switching setting was not saved');
+        };
+        return [initial, await set(true), await set(false)];
+      })()`);
+      assert.deepEqual(autoMini, process.platform === 'win32' ? [[false, false, false], true, false] : true);
       console.log('CUSTOM_CHECK window titlebar passed');
       app.exit(0);
     } catch (error) {

@@ -9444,6 +9444,7 @@ function bindCoverHoldZoom(wrapEl) {
     const minimize = document.getElementById('window-action-minimize');
     const close = document.getElementById('window-action-close');
     const showMiniButton = document.getElementById('window-action-mini-button');
+    const miniOnAppSwitch = document.getElementById('window-action-mini-on-app-switch');
     const hint = document.getElementById('window-action-mini-hint');
     const error = document.getElementById('window-action-save-error');
     let settings;
@@ -9453,6 +9454,7 @@ function bindCoverHoldZoom(wrapEl) {
       minimize.value = settings.minimize;
       close.value = settings.close;
       showMiniButton.checked = settings.showMiniButton;
+      miniOnAppSwitch.checked = settings.miniOnAppSwitch;
       hint.classList.toggle('hidden', settings.minimize === 'mini' || settings.showMiniButton);
       btnMiniPlayer?.classList.toggle('hidden', !settings.showMiniButton);
     }
@@ -9475,6 +9477,11 @@ function bindCoverHoldZoom(wrapEl) {
       minimize.addEventListener('change', () => saveWindowButtons({ minimize: minimize.value }));
       close.addEventListener('change', () => saveWindowButtons({ close: close.value }));
       showMiniButton.addEventListener('change', () => saveWindowButtons({ showMiniButton: showMiniButton.checked }));
+      if (window.electronAPI.platform === 'win32') {
+        document.getElementById('window-action-mini-on-app-switch-row').classList.remove('hidden');
+        miniOnAppSwitch.disabled = false;
+        miniOnAppSwitch.addEventListener('change', () => saveWindowButtons({ miniOnAppSwitch: miniOnAppSwitch.checked }));
+      }
     }).catch(err => console.warn('Could not load window button settings:', err));
   }
 

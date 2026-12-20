@@ -1,5 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, screen, shell, Tray, Menu, nativeImage, globalShortcut, powerMonitor, session, safeStorage } = require('electron');
-const { createWindowButtonSettings } = require('./window-buttons');
+const { createWindowButtonSettings, bindMiniOnAppSwitch } = require('./window-buttons');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -687,6 +687,10 @@ function runGUI(allowMulti, setupWindow) {
 
     if (process.platform === 'win32') {
       const win = mainWindow;
+      bindMiniOnAppSwitch(win, () => win === mainWindow && windowStateReady &&
+        !isQuitting && !isMiniWindow && !isTransitioningAutoMini &&
+        windowButtons.miniOnAppSwitchEnabled() && win.webContents.getURL().endsWith('/index.html'),
+      () => enterMiniWindow(true));
       const WM_WINDOWPOSCHANGED = 0x0047;
       let pending = false;
       // A native z-order change can clear WS_EX_TOPMOST without leaving mini mode.
