@@ -6562,14 +6562,14 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       if (first) return first;
       const playable = url => url || Promise.reject(new Error('No stream'));
       try {
-        return await Promise.any([
+        const stream = await Promise.any([
           native.then(playable),
           resolveYtCandidateStreamDlp(vid).then(playable)
         ]);
+        stopActiveYtDlps();
+        return stream;
       } catch {
         return null;
-      } finally {
-        stopActiveYtDlps();
       }
     };
 
