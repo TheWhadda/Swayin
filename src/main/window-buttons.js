@@ -61,9 +61,8 @@ function bindMiniOnAppSwitch(win, canEnterMini, enterMini) {
 
     // Let Windows finish switching, hiding or minimizing the window first.
     pending = setImmediate(() => {
-      // Restoring a maximized Windows window can take back the focus.
       if (!win.isDestroyed() && win.isVisible() && win.isEnabled() && !win.isFocused() &&
-          !win.isMinimized() && !win.isMaximized() && !win.isFullScreen() &&
+          !win.isMinimized() && !win.isFullScreen() &&
           !win.getChildWindows().some(child => child.isVisible()) && canEnterMini()) {
         enterMini();
       }
