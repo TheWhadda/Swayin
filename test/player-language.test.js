@@ -26,6 +26,15 @@ function setupLanguageTest() {
   const queue = button(queueMarkup);
   const mute = button(muteMarkup);
   const favorites = { dataset: {}, textContent: favoritesMarkup[1] };
+  const updateMarkup = html.match(/<dialog id="player-update"[\s\S]*?<\/dialog>/)[0];
+  const updateHeading = updateMarkup.match(/<h2[^>]*>[^<]+<\/h2>/)[0];
+  const updateButton = updateMarkup.match(/<button[^>]+value="install"[^>]*>[^<]+<\/button>/)[0];
+  const updateCopy = [updateHeading, updateButton].map(markup => ({
+    dataset: {},
+    textContent: markup.match(/>([^<]+)</)[1]
+  }));
+  const translatableUpdateCopy = updateCopy.filter((_, index) =>
+    [updateHeading, updateButton][index].includes('data-i18n'));
   const storage = new Map();
   const state = { currentTrack: {} };
   const context = vm.createContext({
@@ -39,7 +48,7 @@ function setupLanguageTest() {
       getElementById: () => null,
       querySelector: () => null,
       querySelectorAll: selector => {
-        if (selector === '[data-i18n]') return [favorites];
+        if (selector === '[data-i18n]') return [favorites, ...translatableUpdateCopy];
         if (selector === '[data-i18n-label]') return [queue, mute].filter(node => node.dataset.i18nLabel);
         return [];
       }
@@ -57,8 +66,31 @@ function setupLanguageTest() {
   vm.runInContext(utils.slice(i18nStart, i18nEnd), context);
   vm.runInContext(utils.slice(utils.indexOf('  function t(str)'), utils.indexOf('  function tSet(')), context);
   vm.runInContext(ui.slice(ui.indexOf('  function syncVolumeMuteUI('), ui.indexOf('  function updateVolumeSliderFill(')), context);
-  return { applyI18n: context.window.applyI18n, syncVolumeMuteUI: context.window.syncVolumeMuteUI, state, queue, mute, favorites };
+  return { applyI18n: context.window.applyI18n, syncVolumeMuteUI: context.window.syncVolumeMuteUI, state, queue, mute, favorites, updateCopy };
 }
+
+test('update confirmation follows the player language', async () => {
+  const { applyI18n, updateCopy } = setupLanguageTest();
+  for (const [language, expected] of [
+    ['en', ['Update ready', 'Install and restart']],
+    ['ru', ['Обновление готово', 'Установить и перезапустить']],
+    ['uk', ['Оновлення готове', 'Встановити й перезапустити']],
+    ['en', ['Update ready', 'Install and restart']]
+  ]) {
+    await applyI18n(language);
+    assert.deepEqual(updateCopy.map(node => node.textContent), expected, language);
+  }
+});
+
+test('both update dialogs have an accessible title and focus Later', () => {
+  for (const id of ['player-update', 'update-modal']) {
+    const dialog = html.match(new RegExp(`<dialog[^>]+id="${id}"[^>]*>[\\s\\S]*?<\\/dialog>`))?.[0];
+    assert.ok(dialog, id);
+    const title = dialog.match(/aria-labelledby="([^"]+)"/)?.[1];
+    assert.ok(title && dialog.includes(`id="${title}"`), id);
+    assert.match(dialog, /<button[^>]+autofocus[^>]*>Later<\/button>/, id);
+  }
+});
 
 test('the player tooltip follows interface language changes', async () => {
   const { applyI18n, queue } = setupLanguageTest();

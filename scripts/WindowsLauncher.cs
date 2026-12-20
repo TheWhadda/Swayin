@@ -51,8 +51,8 @@ internal static class WindowsLauncher
                 {
                     if (!WaitForExit(pid))
                     {
-                        MessageBox.Show("Swayin ещё работает. Обновление отложено. Повторите проверку в настройках.",
-                            "Swayin", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        MessageBox.Show("Swayin is still running. Check for updates again in Settings.",
+                            "Update postponed", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         return 3;
                     }
                     string file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -63,8 +63,8 @@ internal static class WindowsLauncher
                 {
                     Trace.TraceWarning(error.Message);
                 }
-                MessageBox.Show("Не удалось применить обновление. Откроется установленная версия.",
-                    "Swayin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Swayin will reopen with the installed version.",
+                    "Could not install update", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             // Only forward Swayin's lyrics switch, never arbitrary Chromium flags.
             bool lyrics = Array.Exists(args, arg => arg == "lyrics" || arg == "--lyrics");
@@ -76,8 +76,8 @@ internal static class WindowsLauncher
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            MessageBox.Show("Не удалось запустить Swayin. Дождитесь окончания обновления или переустановите плеер.",
-                "Swayin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("If an update is still installing, wait for it to finish. Otherwise, reinstall Swayin.",
+                "Could not open Swayin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return 1;
         }
     }
