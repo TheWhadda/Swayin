@@ -1415,7 +1415,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     ramPrefetchInflight.set(key, ctrl);
     const timeoutId = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 25000);
     try {
-      const resp = await fetch(streamUrl, { cache: 'no-store', signal: ctrl.signal });
+      const resp = await fetch(streamUrl, { cache: 'no-store', signal: ctrl.signal, priority: 'low' });
       if (!resp || !resp.ok) return;
       const contentLen = parseInt(resp.headers.get('content-length') || '0', 10);
       if (contentLen > RAM_PREFETCH_SINGLE_CAP) return;
@@ -1490,7 +1490,18 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     return base ? `${String(base).toLowerCase()}::${quality || 'medium'}` : '';
   }
 
-  async function preloadNextTrackStream() {
+  function isPreparedStreamFresh(track, minFreshMs = 0) {
+    const neededAt = Date.now() + minFreshMs;
+    if (!track._preloadedAt || neededAt - track._preloadedAt > 180000) return false;
+    try {
+      const expires = track._preloadedRawStreamUrl && Number(new URL(track._preloadedRawStreamUrl).searchParams.get('expire'));
+      return !expires || neededAt < expires * 1000;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function preloadNextTrackStream(minFreshMs = 0) {
     if (!state.queue || state.queueIndex < 0) return;
     const nextIdx = getSmartPeekNextIndex(1);
     const nextTrack = (nextIdx >= 0 && nextIdx < state.queue.length) ? state.queue[nextIdx] : null;
@@ -1504,7 +1515,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       nextTrack._preloadedStreamQuality = curQuality;
       return;
     }
-    if (nextTrack._preloadedStreamUrl && nextTrack._preloadedStreamQuality === curQuality) {
+    if (nextTrack._preloadedStreamUrl && nextTrack._preloadedStreamQuality === curQuality &&
+        isPreparedStreamFresh(nextTrack, minFreshMs)) {
       warmUpNextAudioBuffer(nextTrack._preloadedStreamUrl, nextTrack, curQuality);
       return;
     }
@@ -1515,7 +1527,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const qQuality = encodeURIComponent(curQuality);
     const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
     const isSwayinStream = localStorage.getItem('swayin_library_streaming') === '1' ? '&swayinStream=1' : '';
-    const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?${manualSourceParams(nextTrack)}id=${encodeURIComponent(resolvedId || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}${isSwayinStream}&prefetch=1`;
+    const nearEnd = minFreshMs > 0 ? '&nearEnd=1' : '';
+    const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?${manualSourceParams(nextTrack)}id=${encodeURIComponent(resolvedId || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}${isSwayinStream}&prefetch=1${nearEnd}`;
     const runPromise = (async () => {
       try {
         const res = await fetch(fetchUrl, { signal: ctrl.signal });
@@ -1800,7 +1813,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       }
     }
     const isLocalUrl = track && track._preloadedStreamUrl && (track._preloadedStreamUrl.includes('/api/local-track') || track._preloadedStreamUrl.startsWith('file:') || track._preloadedStreamUrl.startsWith('blob:'));
-    if (track && !isLocalUrl && (!track._preloadedAt || (Date.now() - track._preloadedAt > 180000))) {
+    if (track && !isLocalUrl && !isPreparedStreamFresh(track)) {
       delete track._preloadedStreamUrl;
       delete track._preloadedStreamQuality;
       delete track._preloadedAt;
@@ -4422,6 +4435,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
       if (state.isPlaying && dur > 0 && cur >= Math.max(0, dur - 15) && !state._autoplayNearEndChecked) {
         state._autoplayNearEndChecked = true;
+        if (!state.isRepeat) preloadNextTrackStream(15000);
         maybePrepareAutoplay();
       }
 

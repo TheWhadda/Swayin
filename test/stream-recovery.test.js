@@ -31,7 +31,8 @@ test('switching tracks releases outgoing audio before stream lookup except durin
       updatePlayPauseButton: noop, stopCrossfadeTail: () => calls.push('stop tail'),
       audioEngine: {audioSettings: {echo: 20}, flushEffects: () => calls.push('flush')}
     };
-    vm.runInNewContext(audio.slice(start, end) + '}', ctx);
+    const freshness = audio.slice(audio.indexOf('function isPreparedStreamFresh('), audio.indexOf('async function preloadNextTrackStream('));
+    vm.runInNewContext(freshness + audio.slice(start, end) + '}', ctx);
     await ctx.playTrack({id: 'next'});
     assert.equal(nativeAudio.src, crossfade ? proxy : undefined);
     assert.equal(nativeAudio.paused, !crossfade);
@@ -157,19 +158,36 @@ test('SoundCloud recovery requests the selected recording even after a proxy fai
 test('manual SoundCloud uses the full permalink and bypasses a same-title cached song',async()=>{
   const server=fs.readFileSync('src/server/server.js','utf8');
   const link='https://soundcloud.com/artist/hit_uncut';
-  let requested, result;
+  const requests = [];
+  let result;
   const ctx={require,path,setTimeout,clearTimeout,ACTIVE_PORT:38472,METADATA_PATH:'metadata',
     fs:{existsSync:()=>true},stripYoutubeTopic:x=>x,normalizeSoundCloudUrl:x=>x,cleanTrackId:x=>x,
     isStrictYtVideoId:()=>false,extractYtIdFromAny:()=>'',isSafeMediaUrl:()=>true,
     findCachedFile:async()=>null,findCachedFileByMeta:()=> 'wrong.mp3',trackMetadataIndex:{},
     streamUrlCache:new Map(),streamInfoInflight:new Map(),buildIntactSearchQueries:()=>[],
     scStreamMetaByUrl:new Map(),sourceCycleState:new Map(),boundMap(){},
-    fetchDirectSoundCloudStreamServer:async url=>{requested=url;return 'https://example.org/correct.mp3';}};
+    isStreamCacheExpired:()=>false,
+    fetchDirectSoundCloudStreamServer:async url=>{requests.push(url);return 'https://example.org/correct.mp3';}};
   vm.runInNewContext(server.slice(server.indexOf('async function handleStreamInfo('),server.indexOf('function upgradeArtworkUrl')),ctx);
-  const res=Object.assign(new EventEmitter(),{writeHead(){},end(s){result=JSON.parse(s);this.emit('finish');}});
-  await ctx.handleStreamInfo({url:'/api/stream-info?platform=soundcloud&source=soundcloud&exact=1&manualSoundCloud=1'},res,link,'123','soundcloud','Song','Artist');
-  assert.equal(requested,link);
-  assert.equal(result.rawStreamUrl,'https://example.org/correct.mp3');
+  const request = async (extra = '', permalink = link) => {
+    const res=Object.assign(new EventEmitter(),{writeHead(){},end(s){result=JSON.parse(s);this.emit('finish');}});
+    const url='/api/stream-info?platform=soundcloud&source=soundcloud&exact=1&manualSoundCloud=1' + extra;
+    await ctx.handleStreamInfo({url},res,permalink,'123','soundcloud','Song','Artist');
+    assert.equal(result.rawStreamUrl,'https://example.org/correct.mp3');
+  };
+  await request('&prefetch=1');
+  const exact = [...ctx.streamUrlCache.values()].find(entry=>entry.data.rawStreamUrl);
+  await request();
+  assert.deepEqual(requests,[link]);
+  assert.equal([...ctx.streamUrlCache.values()][0].timestamp,exact.timestamp);
+  await request('&quality=high');
+  assert.deepEqual(requests,[link,link]);
+  [...ctx.streamUrlCache.values()][0].timestamp -= 90001;
+  await request();
+  assert.deepEqual(requests,[link,link,link]);
+  const different = 'https://soundcloud.com/artist/other';
+  await request('&prefetch=1', different);
+  assert.deepEqual(requests,[link,link,link,different]);
 });
 
 test('manual picks never reuse an automatic lookup or its buffered audio',()=>{
@@ -179,4 +197,30 @@ test('manual picks never reuse an automatic lookup or its buffered audio',()=>{
   ctx.ramPrefetchCache.set('123',{blobUrl:'blob:automatic'});
   assert.equal(ctx.getRamPrefetchedEntry(track,'medium'),null);
   assert.notEqual(ctx.getStreamInflightKey(track),ctx.getStreamInflightKey({...track,manualSoundCloud:false}));
+});
+
+test('next-track preparation refreshes an expired URL and keeps fresh streams', async () => {
+  const track = {id,platform:'youtube',_preloadedStreamUrl:proxy,
+    _preloadedStreamQuality:'medium',_preloadedAt:Date.now()-180001};
+  const requests = [];
+  const ctx = {state:{queue:[{},track],queueIndex:0,serverPort:38472},
+    getSmartPeekNextIndex:()=>1,isStaticTikTokTrack:()=>false,AbortController,URL,
+    localStorage:{getItem:()=>null},getRamPrefetchedEntry:()=>null,getAudioCacheKey:()=>id,
+    manualSourceParams:()=>'',putRamPrefetchEntry(){},warmUpNextAudioBuffer(){},
+    fetch:async (url,options)=>{
+      requests.push({url,options});
+      return {json:async()=>({success:true,streamUrl:proxy+'-refreshed'})};
+    }};
+  const start = audio.indexOf('var streamInfoClientInflight');
+  vm.runInNewContext(audio.slice(start,audio.indexOf('var cfTailAudio',start)),ctx);
+  await ctx.preloadNextTrackStream();
+  assert.equal(requests.length,1,'an expired prepared URL needs a new request');
+  assert.equal(new URL(requests[0].url).searchParams.get('prefetch'),'1');
+  assert.equal(track._preloadedStreamUrl,proxy+'-refreshed');
+  await ctx.preloadNextTrackStream();
+  assert.equal(requests.length,1,'a fresh prepared URL can be reused');
+  track._preloadedRawStreamUrl = 'https://example.org/song?expire=' + (Math.floor(Date.now()/1000)+10);
+  await ctx.preloadNextTrackStream(15000);
+  assert.equal(requests.length,2,'a link that expires during the outro must be refreshed');
+  assert.equal(new URL(requests[1].url).searchParams.get('nearEnd'),'1');
 });

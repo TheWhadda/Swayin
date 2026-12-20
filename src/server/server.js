@@ -1322,7 +1322,7 @@ function extractYtIdFromAny(urlOrId) {
   return (m && isStrictYtVideoId(m[1])) ? m[1] : '';
 }
 
-function isStreamCacheExpired(cached) {
+function isStreamCacheExpired(cached, minFreshMs = 0) {
   if (!cached || !cached.timestamp) return true;
   const rawUrl = cached.data && (cached.data.rawStreamUrl || cached.data.streamUrl);
   if (typeof rawUrl === 'string') {
@@ -1331,7 +1331,7 @@ function isStreamCacheExpired(cached) {
     if (m && m[1]) {
       const expSec = parseInt(m[1], 10);
       if (Number.isFinite(expSec) && expSec > 0) {
-        return Date.now() >= expSec * 1000;
+        return Date.now() + minFreshMs >= expSec * 1000;
       }
     }
   }
@@ -6226,6 +6226,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   trackUrl = normalizeSoundCloudUrl(trackUrl);
   const parsedUrl = (req && req.url) ? require('url').parse(req.url, true) : { query: {} };
   const bust = Boolean(parsedUrl.query && parsedUrl.query.bust);
+  const minFreshMs = parsedUrl.query.prefetch === '1' && parsedUrl.query.nearEnd === '1' ? 15000 : 0;
   const blockedIds = String(parsedUrl.query?.blocked || '').split(',').map(s => s.trim()).filter(Boolean);
   const forShare = Boolean(parsedUrl.query && parsedUrl.query.forShare === '1');
   const forceYtDlp = Boolean(parsedUrl.query && parsedUrl.query.forceYtDlp === '1');
@@ -6326,7 +6327,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   }
 
   const metaStreamKey = exactMetaKey ? `${exactMetaKey}\u0000${quality}` : null;
-  const cacheKey = manualSource ? 'manual:' + (manualSoundCloud ? 'sc:' + cleanId : ytExactId) + '_' + quality
+  const cacheKey = manualSource ? 'manual:' + (manualSoundCloud ? 'sc:' + JSON.stringify([cleanId, trackUrl]) : ytExactId) + '_' + quality
     : (cleanId || trackUrl || queryQ || exactMetaKey).toLowerCase() + '_' + quality;
   if (forceYtDlp || bust || forceReset || isSwitchingSource) {
     if (cacheKey) streamUrlCache.delete(cacheKey);
@@ -6341,7 +6342,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     const cached = (cacheKey && streamUrlCache.get(cacheKey)) ||
       (cleanId ? streamUrlCache.get(cleanId.toLowerCase() + '_' + quality) : null) ||
       (metaStreamKey ? streamUrlCache.get(metaStreamKey) : null);
-    if (cached && !isStreamCacheExpired(cached)) {
+    if (cached && !isStreamCacheExpired(cached, minFreshMs)) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(cached.data));
     } else if (cached) {
@@ -6367,11 +6368,13 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       if (waitTimer) clearTimeout(waitTimer);
       if (existingInflight && typeof existingInflight.removeWaiter === 'function') existingInflight.removeWaiter();
       if (res.writableEnded || timedOut) return;
-      if (inflightUrl) {
+      if (inflightUrl && (!minFreshMs || !isStreamCacheExpired({
+        timestamp: Date.now(), data: { rawStreamUrl: inflightUrl }
+      }, minFreshMs))) {
         const freshCached = (cacheKey && streamUrlCache.get(cacheKey)) ||
           (cleanId ? streamUrlCache.get(cleanId.toLowerCase() + '_' + quality) : null) ||
           (metaStreamKey ? streamUrlCache.get(metaStreamKey) : null);
-        if (freshCached && !isStreamCacheExpired(freshCached) && freshCached.data) {
+        if (freshCached && !isStreamCacheExpired(freshCached, minFreshMs) && freshCached.data) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           return res.end(JSON.stringify(freshCached.data));
         }
@@ -6429,6 +6432,11 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
 
     const queries = buildIntactSearchQueries(artist, title, queryQ);
     const cycleKey = exactMetaKey || cleanId || queries[0] || '';
+
+    const exactCache = manualSource && !forShare && !forceYtDlp && !isSwitchingSource
+      ? streamUrlCache.get(cacheKey) : null;
+    const cachedExactStream = exactCache && Date.now() - exactCache.timestamp < 90000 &&
+      !isStreamCacheExpired(exactCache, minFreshMs) ? exactCache.data.rawStreamUrl : null;
 
     const sendStreamResponse = (resolvedStreamUrl, resolvedId = null, sourceMetaObj = null) => {
       if (!resolvedStreamUrl) {
@@ -6489,7 +6497,8 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
           sourceMeta: effectiveSourceMeta
         });
       }
-      if (cacheKey) streamUrlCache.set(cacheKey, { timestamp: Date.now(), data, preview:manualYouTube && isPrefetchReq });
+      const timestamp = cachedExactStream === resolvedStreamUrl ? exactCache.timestamp : Date.now();
+      if (cacheKey) streamUrlCache.set(cacheKey, { timestamp, data });
       if (effectiveResolvedId) streamUrlCache.set(String(effectiveResolvedId).toLowerCase() + '_' + quality, { timestamp: Date.now(), data });
       if (cleanId) streamUrlCache.set(cleanId.toLowerCase() + '_' + quality, { timestamp: Date.now(), data });
       if (metaStreamKey) streamUrlCache.set(metaStreamKey, { timestamp: Date.now(), data });
@@ -6547,7 +6556,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       // exact-ID lookups eligible until one returns a playable stream.
       let timer;
       const delay = new Promise(resolve => {
-        timer = setTimeout(resolve, hasYtLoginCookies() ? 1200 : Math.min(5000, timeoutSec * 250));
+        timer = setTimeout(resolve, 1200);
       });
       const first = await Promise.race([native, delay]);
       clearTimeout(timer);
@@ -6609,7 +6618,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     );
 
     if (manualSoundCloud || (!forShare && canUseExactScUrl)) {
-      streamUrl = canUseExactScUrl && await resolveScCandidateStream(trackUrl, cleanId);
+      streamUrl = canUseExactScUrl && (cachedExactStream || await resolveScCandidateStream(trackUrl, cleanId));
       if (streamUrl) return sendStreamResponse(streamUrl, cleanId);
       finishInflight(null);
       if (!res.writableEnded) {
@@ -6620,11 +6629,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     }
 
     if (!forShare && canUseDirectYtId) {
-      // Only a recent preview of this exact ID and quality may be handed to playback.
-      const preview = manualYouTube && parsedUrl.query.prefetch !== '1' && streamUrlCache.get(cacheKey);
-      streamUrl = preview?.preview && preview.data.resolvedId === ytExactId &&
-        Date.now() - preview.timestamp < 90000 && !isStreamCacheExpired(preview)
-        ? preview.data.rawStreamUrl : await resolveYtCandidateStream(ytExactId);
+      streamUrl = cachedExactStream || await resolveYtCandidateStream(ytExactId);
       if (streamUrl) {
         const directPlatform = originPlatform === 'youtube' ? 'youtube' : 'ytmusic';
         return sendStreamResponse(streamUrl, ytExactId, {
