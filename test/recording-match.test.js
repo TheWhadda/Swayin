@@ -95,6 +95,41 @@ for (const signedIn of [false,true]) test('YouTube preview with sign-in ' + sign
   }
 });
 
+test('ordinary Song 2 playback can use the fallback while the primary lookup is pending', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const id = 'SSbBvKaM6sk';
+  const streamUrl = 'https://example.org/song-2';
+  const attempts = [];
+  const native = Promise.withResolvers();
+  const ctx = {...fixture(),sourceCycleState:new Map(),require,ACTIVE_PORT:38472,normalizeSoundCloudUrl:x=>x,
+    streamUrlCache:new Map(),streamInfoInflight:new Map(),scStreamMetaByUrl:new Map(),boundMap(){},
+    findDownloadedFile:async () => null,saveTrackSource(){},getVr:() => native.promise,hasYtLoginCookies:() => true,
+    executeYtDlp:async args => {
+      attempts.push(args.at(-1));
+      return streamUrl;
+    },verifyStreamPlayable:async url => url === streamUrl,clearTimeout,setTimeout};
+  vm.runInNewContext(section('function isStrictYtVideoId(', 'function isStreamCacheExpired(') +
+    section('async function handleStreamInfo(', 'function upgradeArtworkUrl'),ctx);
+
+  let result;
+  const res = Object.assign(new EventEmitter(),{writeHead(){},end(s){this.writableEnded=true;this.emit('finish');result=JSON.parse(s);}});
+  const request = ctx.handleStreamInfo({url:'/api/stream-info?platform=youtube'},res,'',id,'youtube','Song 2','Blur',122);
+  const flush = () => new Promise(setImmediate);
+  try {
+    await flush();
+    t.mock.timers.tick(1199);
+    assert.deepEqual(attempts,[]);
+    t.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual([...attempts],[`https://www.youtube.com/watch?v=${id}`]);
+    assert.equal(result?.resolvedId,id);
+    assert.equal(result.rawStreamUrl,streamUrl);
+  } finally {
+    native.resolve(null);
+    await request;
+  }
+});
+
 test('Windows extractor keeps the system Path when launching the audio tool', async () => {
   const {StringDecoder} = require('node:string_decoder');
   let childEnv;
