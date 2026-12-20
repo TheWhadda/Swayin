@@ -95,18 +95,25 @@ for (const signedIn of [false,true]) test('YouTube preview with sign-in ' + sign
   }
 });
 
-test('ordinary Song 2 playback can use the fallback while the primary lookup is pending', async t => {
+for (const [exactLookupFails, description] of [
+  [false, 'can use the fallback while the primary lookup is pending'],
+  [true, 'can try the saved recording after both exact-ID lookups fail']
+]) test('ordinary Song 2 playback ' + description, async t => {
   t.mock.timers.enable({apis:['setTimeout']});
   const id = 'SSbBvKaM6sk';
+  const savedId = 'abcdefghijk';
   const streamUrl = 'https://example.org/song-2';
   const attempts = [];
   const native = Promise.withResolvers();
   const ctx = {...fixture(),sourceCycleState:new Map(),require,ACTIVE_PORT:38472,normalizeSoundCloudUrl:x=>x,
     streamUrlCache:new Map(),streamInfoInflight:new Map(),scStreamMetaByUrl:new Map(),boundMap(){},
-    findDownloadedFile:async () => null,saveTrackSource(){},getVr:() => native.promise,hasYtLoginCookies:() => true,
+    findDownloadedFile:async () => null,saveTrackSource(){},hasYtLoginCookies:() => true,
+    getSavedTrackSource:() => ({platform:'youtube',resolvedId:savedId}),
+    getVr:async candidateId => candidateId === id ? native.promise : null,
     executeYtDlp:async args => {
-      attempts.push(args.at(-1));
-      return streamUrl;
+      const candidateId = new URL(args.at(-1)).searchParams.get('v');
+      attempts.push(candidateId);
+      return exactLookupFails && candidateId === id ? '' : streamUrl;
     },verifyStreamPlayable:async url => url === streamUrl,clearTimeout,setTimeout};
   vm.runInNewContext(section('function isStrictYtVideoId(', 'function isStreamCacheExpired(') +
     section('async function handleStreamInfo(', 'function upgradeArtworkUrl'),ctx);
@@ -121,8 +128,14 @@ test('ordinary Song 2 playback can use the fallback while the primary lookup is 
     assert.deepEqual(attempts,[]);
     t.mock.timers.tick(1);
     await flush();
-    assert.deepEqual([...attempts],[`https://www.youtube.com/watch?v=${id}`]);
-    assert.equal(result?.resolvedId,id);
+    assert.deepEqual([...attempts],[id]);
+    if (exactLookupFails) {
+      assert.equal(result,undefined);
+      native.resolve(null);
+      await request;
+      assert.deepEqual([...attempts],[id,savedId]);
+    }
+    assert.equal(result?.resolvedId,exactLookupFails ? savedId : id);
     assert.equal(result.rawStreamUrl,streamUrl);
   } finally {
     native.resolve(null);
