@@ -15,6 +15,7 @@ for (const file of files) {
 for (const file of ['src/main/windows-updates.js','src/main/windows-mini.js','src/main/updater.js','src/main/main.js']) {
   assert.deepEqual(asar.extractFile(archive,path.normalize(file)),fs.readFileSync(file));
 }
+assert.ok(files.includes('/node_modules/tinyld/dist/tinyld.normal.browser.js'), 'Missing offline lyrics language detector');
 for (const exe of ['Swayin Launcher.exe',pkg.build.win.executableName+'.exe']) {
   assert.ok(fs.statSync(path.join(root,exe)).size > 0);
 }

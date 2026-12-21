@@ -10,19 +10,90 @@ function vibeLanguage(track) {
   return /\p{L}/u.test(title) ? 'other' : '';
 }
 
+// Analyze the original lines only. Ignore LRC headers, timestamps and section labels.
+function vibeLyricsLanguage(detect, track, candidates) {
+  if (!detect) return '';
+  for (const candidate of candidates) {
+    const raw = candidate?.lyrics ?? candidate;
+    const lyrics = Array.isArray(raw) ? raw.map(line => line?.text ?? line).join('\n') : raw;
+    if (typeof lyrics !== 'string' || !lyrics) continue;
+    const text = lyrics.slice(0, 12000).replace(/\[[^\]\n]*\]|<[^>\n]*>/g, ' ').trim();
+    if ((text.match(/\p{L}/gu) || []).length < 10 || /^instrumental$/i.test(text)) continue;
+    const rejected = getRejectedLyricsForTrack(track);
+    if (rejected && isLyricsCandidateRejected(lyrics, candidate?.id, rejected)) continue;
+    const language = detect(text);
+    if (language) return language;
+  }
+  return '';
+}
+
+async function createVibeLanguageFilter(options) {
+  if (options.language === 'any') return null;
+  const {detect} = await import('../../../node_modules/tinyld/dist/tinyld.normal.browser.js')
+    .catch(() => ({}));
+  const source = localStorage.getItem('swayin_lyrics_source') || 'auto';
+  const matches = language => language && (language === options.native) === (options.language === 'native');
+  function localLanguage(track) {
+    const id = track.id || (track.artist + ':' + track.title);
+    return vibeLyricsLanguage(detect, track, [
+      lyricsSessionCache.get(id + ':' + source), track.lyrics, track.syncedLyrics, track.plainLyrics,
+      wordsSessionCache.get(id)?.fullLines
+    ]);
+  }
+
+  // Bound both online fan-out and local disk lookups, even for large libraries.
+  let onlineLeft = getAdv('online_lyrics', true) ? 6 : 0;
+  let lookupsLeft = 48;
+  let onlineDeadline;
+  let diskDeadline;
+  async function accepts(track) {
+    let language = localLanguage(track);
+    if (!language && detect && state.serverPort && lookupsLeft > 0 && !diskDeadline?.aborted) {
+      onlineDeadline ||= AbortSignal.timeout(2200);
+      diskDeadline ||= AbortSignal.timeout(2700);
+      lookupsLeft--;
+      const online = !onlineDeadline.aborted && onlineLeft > 0 && track.platform !== 'local' && track.artist;
+      if (online) onlineLeft--;
+      // Avoid the multi-provider auto search for speculative requests.
+      const params = new URLSearchParams({
+        title: track.title, artist: track.artist || '', duration: track.duration || 0,
+        online: online ? '1' : '0', source, preview: '1'
+      });
+      try {
+        const response = await fetch('http://127.0.0.1:' + state.serverPort + '/api/lyrics?' + params,
+          {signal: online ? onlineDeadline : diskDeadline, priority:'low'});
+        const data = await response.json();
+        if (data.success && !data.instrumental) {
+          language = vibeLyricsLanguage(detect, track, [data, data.syncedLyrics, data.plainLyrics]);
+        }
+      } catch {
+        // Missing or slow lyrics must not interrupt playback.
+      }
+    }
+    return matches(language || vibeLanguage(track));
+  }
+
+  async function select(pool) {
+    const selected = [];
+    for (let i = 0; i < pool.length && selected.length < 12; i += 6) {
+      const group = pool.slice(i, i + 6);
+      const accepted = await Promise.all(group.map(accepts));
+      selected.push(...group.filter((_, index) => accepted[index]));
+    }
+    return selected;
+  }
+  return {select, preferred: track => matches(localLanguage(track) || vibeLanguage(track))};
+}
+
 async function buildVibeBatch(options, previous = []) {
   const history = state.history || [];
   const favorites = state.favorites || [];
   const avoid = getWaveAvoid(previous);
-  const matches = track => {
-    if (options.language === 'any') return true;
-    const lang = vibeLanguage(track);
-    return lang && (lang === options.native) === (options.language === 'native');
-  };
+  const filter = await createVibeLanguageFilter(options);
   const remote = [];
   if (options.mode !== 'familiar') {
     const profile = await computeTasteProfile(24);
-    const preferred = profile.seeds.filter(matches);
+    const preferred = filter ? profile.seeds.filter(filter.preferred) : profile.seeds;
     try {
       const response = await fetch('http://127.0.0.1:' + state.serverPort + '/api/vibe', {
         method: 'POST', headers: {'Content-Type':'application/json'},
@@ -53,18 +124,21 @@ async function buildVibeBatch(options, previous = []) {
     const k = key(track);
     if (ids.has(id) || ids.has(track.id) || keys.has(k) || artists.has(normalizeArtistName(track.artist))) return false;
     if (isTrackBlocked(track) || isArtistBlocked(track.artist) || isTrackFailedOrUnavailable(track)) return false;
-    if (!matches(track)) return false;
     ids.add(id);
     keys.add(k);
     return true;
   }
-  const discoveries = filterPickedTracks(remote).filter(track =>
+  let discoveries = filterPickedTracks(remote).filter(track =>
     track && !knownIds.has(getTrackCanonicalId(track)) && !knownKeys.has(key(track)) && eligible(track));
-  const familiar = options.mode === 'discover' ? [] : filterPickedTracks(library).filter(eligible);
+  let familiar = options.mode === 'discover' ? [] : filterPickedTracks(library).filter(eligible);
   // Shuffle familiar songs without disturbing the provider's ranking.
   for (let i = familiar.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [familiar[i], familiar[j]] = [familiar[j], familiar[i]];
+  }
+  if (filter) {
+    discoveries = await filter.select(discoveries);
+    familiar = await filter.select(familiar);
   }
   const batch = [];
   let last = normalizeArtistName(previous.at(-1)?.artist);

@@ -10574,7 +10574,7 @@ function isLyricsExplicit(lyrics) {
   return /\b(fuck|fucking|fucked|fucker|fucks|shit|bitch|bitches|bitching|asshole|cunt|nigger|nigga|dick|pussy)\b|ху[йеяёюи]|пизд|залуп|муда[кч]|мудил|г[ао]ндон|дерьм|дроч|(?:^|[^а-яё])(?:бля[а-яё]*|сук[аиуео]|суч[екьяа][а-яё]*)|(?:^|[^а-яё])(?:[её]б[а-яё]+|[её]б\b|(?:вы|за|на|до|по|пере|про|разъ|раз|съ|въ|под|от|у)[её]б[а-яё]*)/i.test(lyrics);
 }
 
-async function handleLyrics(req, res, title, artist, allowOnline = true, source = 'auto', duration = 0, bust = false) {
+async function handleLyrics(req, res, title, artist, allowOnline = true, source = 'auto', duration = 0, bust = false, preview = false) {
   const normSource = source || 'auto';
   const cacheKey = `${artist || ''}:${title || ''}:${normSource}`.toLowerCase();
 
@@ -10613,7 +10613,8 @@ async function handleLyrics(req, res, title, artist, allowOnline = true, source 
   let resolveLyrics;
   const lyricsPromise = new Promise(resolve => { resolveLyrics = resolve; });
   const inFlightEntry = { promise: lyricsPromise };
-  lyricsCache.set(cacheKey, inFlightEntry);
+  // Wave probes may read existing lyrics but must not prime playback with a quick fallback.
+  if (!preview) lyricsCache.set(cacheKey, inFlightEntry);
   let outcome = null;
   const sendLyrics = (lyrics, isCustom = false, provider = '') => {
     const normProvider = normalizeLyricsProvider(provider) || (isCustom ? 'local' : '');
@@ -10677,6 +10678,7 @@ async function handleLyrics(req, res, title, artist, allowOnline = true, source 
       try {
         const diskLyrics = await fs.promises.readFile(fetchedLyricsPath, 'utf-8');
         if (hasBrokenLyricText(diskLyrics)) {
+          if (preview) return sendLyrics('');
           await fs.promises.unlink(fetchedLyricsPath);
           if (fs.existsSync(providerMetaPath)) await fs.promises.unlink(providerMetaPath).catch(() => {});
         } else {
@@ -10749,7 +10751,7 @@ async function handleLyrics(req, res, title, artist, allowOnline = true, source 
       } else if (normSource === 'genius') {
         rawLyrics = await fetchGeniusLyrics(title, artist);
         successfulBackend = 'genius';
-      } else if (normSource === 'lrclib') {
+      } else if (normSource === 'lrclib' || (preview && normSource === 'auto')) {
         const lrcLib = await fetchLrcLib(title, artist);
         if (lrcLib && lrcLib.instrumental) return sendInstrumental();
         rawLyrics = typeof lrcLib === 'string' ? lrcLib : (lrcLib?.syncedLyrics || lrcLib?.plainLyrics || '');
@@ -10843,7 +10845,7 @@ async function handleLyrics(req, res, title, artist, allowOnline = true, source 
 
       if (rawLyrics && rawLyrics.trim().length > 0) {
         const normBackend = normalizeLyricsProvider(successfulBackend || '');
-        if (normBackend) {
+        if (normBackend && !preview) {
           try {
             await fs.promises.writeFile(fetchedLyricsPath, rawLyrics, 'utf-8');
             await fs.promises.writeFile(providerMetaPath, normBackend, 'utf-8');
@@ -16341,7 +16343,8 @@ async function requestHandler(req, res) {
     const source = parsedUrl.query.source || 'auto';
     const duration = parseFloat(parsedUrl.query.duration) || 0;
     const bust = parsedUrl.query.bust === '1' || parsedUrl.query.bust === 'true';
-    return handleLyrics(req, res, title, artist, allowOnline, source, duration, bust);
+    const preview = parsedUrl.query.preview === '1';
+    return handleLyrics(req, res, title, artist, allowOnline, source, duration, bust && !preview, preview);
   }
 
   res.writeHead(404);
