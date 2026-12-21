@@ -10,35 +10,117 @@ function vibeLanguage(track) {
   return /\p{L}/u.test(title) ? 'other' : '';
 }
 
+const vibeLanguageStorageKey = 'swayin_cache_wave_languages_v1';
+const vibeLanguageLimit = 3000;
+const vibeLanguageLifetime = 90 * 86400000;
+let vibeLanguages;
+let vibeLanguageDirty = false;
+let vibeLyricsRevision = 0;
+
+// The lyrics store shares edits by artist/title, but recordings can have different vocals.
+function vibeLyricsPrefix(track) {
+  return JSON.stringify([track.artist, track.title].map(value => String(value || '').trim().toLowerCase()));
+}
+
+function vibeLanguageKey(track) {
+  return vibeLyricsPrefix(track) + JSON.stringify([track.platform || 'youtube', track.id || '']);
+}
+
+function languageEntries() {
+  if (vibeLanguages) return vibeLanguages;
+  vibeLanguages = new Map();
+  try {
+    const now = Date.now();
+    const rows = JSON.parse(localStorage.getItem(vibeLanguageStorageKey) || '[]');
+    if (Array.isArray(rows)) {
+      for (const row of rows.slice(-vibeLanguageLimit)) {
+        if (!Array.isArray(row)) continue;
+        const [key, entry] = row;
+        if (typeof key === 'string' && typeof entry?.language === 'string' && /^[a-z]{2}$/.test(entry.language)
+            && Number.isFinite(entry.time) && entry.time <= now && now - entry.time < vibeLanguageLifetime) {
+          vibeLanguages.set(key, entry);
+        }
+      }
+    }
+  } catch { /* Missing or corrupt profile data is a cache miss. */ }
+  return vibeLanguages;
+}
+
+function flushVibeLanguages() {
+  if (!vibeLanguageDirty) return;
+  try {
+    localStorage.setItem(vibeLanguageStorageKey, JSON.stringify([...vibeLanguages]));
+    vibeLanguageDirty = false;
+  } catch { /* Keep using the in-memory results if storage is full. */ }
+}
+
+function invalidateVibeLanguage(track) {
+  vibeLyricsRevision++;
+  const prefix = vibeLyricsPrefix(track);
+  const entries = languageEntries();
+  for (const key of entries.keys()) {
+    if (key.startsWith(prefix)) {
+      entries.delete(key);
+      vibeLanguageDirty = true;
+    }
+  }
+  flushVibeLanguages();
+}
+
+function cachedVibeLanguage(track, source) {
+  const entry = languageEntries().get(vibeLanguageKey(track));
+  if (entry?.source === source && Date.now() - entry.time < vibeLanguageLifetime) return entry;
+}
+
 // Analyze the original lines only. Ignore LRC headers, timestamps and section labels.
-function vibeLyricsLanguage(detect, track, candidates) {
-  if (!detect) return '';
+function vibeLyricsLanguage(detect, track, candidates, source) {
+  const cached = cachedVibeLanguage(track, source);
+  let supplied = false;
+  if (!detect) return cached?.language || '';
   for (const candidate of candidates) {
+    if (candidate?.instrumental) supplied = true;
     const raw = candidate?.lyrics ?? candidate;
     const lyrics = Array.isArray(raw) ? raw.map(line => line?.text ?? line).join('\n') : raw;
     if (typeof lyrics !== 'string' || !lyrics) continue;
+    supplied = true;
     const text = lyrics.slice(0, 12000).replace(/\[[^\]\n]*\]|<[^>\n]*>/g, ' ').trim();
     if ((text.match(/\p{L}/gu) || []).length < 10 || /^instrumental$/i.test(text)) continue;
+    const signature = hashMixSeed(text);
     const rejected = getRejectedLyricsForTrack(track);
     if (rejected && isLyricsCandidateRejected(lyrics, candidate?.id, rejected)) continue;
+    if (cached?.signature === signature) return cached.language;
     const language = detect(text);
-    if (language) return language;
+    if (language) {
+      const entries = languageEntries();
+      const key = vibeLanguageKey(track);
+      entries.delete(key);
+      entries.set(key, {source, language, signature, time: Date.now()});
+      if (entries.size > vibeLanguageLimit) entries.delete(entries.keys().next().value);
+      vibeLanguageDirty = true;
+      return language;
+    }
   }
-  return '';
+  if (cached && supplied) {
+    languageEntries().delete(vibeLanguageKey(track));
+    vibeLanguageDirty = true;
+    return '';
+  }
+  return cached?.language || '';
 }
 
 async function createVibeLanguageFilter(options) {
   if (options.language === 'any') return null;
   const {detect} = await import('../../../node_modules/tinyld/dist/tinyld.normal.browser.js')
     .catch(() => ({}));
-  const source = localStorage.getItem('swayin_lyrics_source') || 'auto';
+  let source = 'auto';
+  try { source = localStorage.getItem('swayin_lyrics_source') || 'auto'; } catch {}
   const matches = language => language && (language === options.native) === (options.language === 'native');
   function localLanguage(track) {
     const id = track.id || (track.artist + ':' + track.title);
     return vibeLyricsLanguage(detect, track, [
       lyricsSessionCache.get(id + ':' + source), track.lyrics, track.syncedLyrics, track.plainLyrics,
       wordsSessionCache.get(id)?.fullLines
-    ]);
+    ], source);
   }
 
   // Bound both online fan-out and local disk lookups, even for large libraries.
@@ -59,12 +141,13 @@ async function createVibeLanguageFilter(options) {
         title: track.title, artist: track.artist || '', duration: track.duration || 0,
         online: online ? '1' : '0', source, preview: '1'
       });
+      const revision = vibeLyricsRevision;
       try {
         const response = await fetch('http://127.0.0.1:' + state.serverPort + '/api/lyrics?' + params,
           {signal: online ? onlineDeadline : diskDeadline, priority:'low'});
         const data = await response.json();
-        if (data.success && !data.instrumental) {
-          language = vibeLyricsLanguage(detect, track, [data, data.syncedLyrics, data.plainLyrics]);
+        if (revision === vibeLyricsRevision && data.success && !data.instrumental) {
+          language = vibeLyricsLanguage(detect, track, [data, data.syncedLyrics, data.plainLyrics], source);
         }
       } catch {
         // Missing or slow lyrics must not interrupt playback.
@@ -80,6 +163,7 @@ async function createVibeLanguageFilter(options) {
       const accepted = await Promise.all(group.map(accepts));
       selected.push(...group.filter((_, index) => accepted[index]));
     }
+    flushVibeLanguages();
     return selected;
   }
   return {select, preferred: track => matches(localLanguage(track) || vibeLanguage(track))};

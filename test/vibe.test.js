@@ -29,6 +29,8 @@ function setup() {
   });
   const ui = read('ui');
   vm.runInContext(ui.slice(ui.indexOf('async function loadHomePage('), ui.indexOf('var vibeGridEl')), ctx);
+  const library = read('library');
+  vm.runInContext(library.slice(library.indexOf('function hashMixSeed('), library.indexOf('function pickedIdentity(')), ctx);
   vm.runInContext(read('vibe'), ctx, {
     filename: require.resolve('../src/renderer/modules/vibe.js'),
     importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER
@@ -239,4 +241,137 @@ test('speculative lyrics never replace playback cache or saved files', async () 
   await ctx.handleLyrics({},res,'Song','Artist',true,'lrclib');
   assert.equal(writes.length,2);
   assert.equal(ctx.lyricsCache.size,1);
+});
+
+function cachedWave(storage, track = saved) {
+  const ctx = setup();
+  ctx.state.serverPort = 1234;
+  ctx.state.history = [];
+  ctx.state.favorites = [track];
+  ctx.localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value)
+  };
+  ctx.fetch = async url => {
+    ctx.calls.push(url);
+    return {json:async()=>({success:true,lyrics:russian})};
+  };
+  return ctx;
+}
+
+test('cached lyrics language survives restart and skips fetching the original again', async () => {
+  const storage = new Map();
+  const ctx = cachedWave(storage);
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)), [saved]);
+  await ctx.buildVibeBatch({...nativeRu,language:'foreign'});
+  assert.equal(ctx.calls.length,1);
+  const reopened = cachedWave(storage);
+  assert.deepEqual(Array.from(await reopened.buildVibeBatch(nativeRu)), [saved]);
+  assert.equal(reopened.calls.length,0);
+  assert.ok(storage.size > 0);
+  assert.ok(!JSON.stringify([...storage]).includes('Я иду домой'));
+});
+
+test('same original is analyzed only once and a changed original replaces the cached language', async () => {
+  const track = {...saved, lyrics:russian};
+  const ctx = cachedWave(new Map(), track);
+  let detections = 0;
+  const analyze = ctx.vibeLyricsLanguage;
+  ctx.vibeLyricsLanguage = (detect,...args) => analyze(text => {detections++; return detect(text);},...args);
+  await ctx.buildVibeBatch(nativeRu);
+  await ctx.buildVibeBatch(nativeRu);
+  assert.equal(detections,1);
+  track.lyrics = english;
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)),[]);
+  assert.equal(detections,2);
+});
+
+test('a new source, expired entry or different recording requires a new lookup', async () => {
+  const storage = new Map();
+  const ctx = cachedWave(storage);
+  await ctx.buildVibeBatch(nativeRu);
+  storage.set('swayin_lyrics_source','genius');
+  await ctx.buildVibeBatch(nativeRu);
+  assert.equal(ctx.calls.length,2);
+  ctx.state.favorites = [{...saved,id:'live'}];
+  await ctx.buildVibeBatch(nativeRu);
+  assert.equal(ctx.calls.length,3);
+  ctx.Date = {now:()=>Date.now()+91*86400000};
+  await ctx.buildVibeBatch(nativeRu);
+  assert.equal(ctx.calls.length,4);
+  await ctx.buildVibeBatch(nativeRu);
+  assert.equal(ctx.calls.length,4);
+});
+
+test('failed lookups do not lock in the title guess, even with unusable storage', async () => {
+  const ctx = cachedWave(new Map());
+  const success = ctx.fetch;
+  ctx.fetch = async()=>{ throw Error('offline'); };
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)),[]);
+  ctx.localStorage.setItem = () => {throw Error('quota');};
+  ctx.fetch = success;
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)),[saved]);
+  await ctx.buildVibeBatch(nativeRu);
+  assert.equal(ctx.calls.length,1);
+});
+
+test('rejecting an original does not reuse its previously detected language', async () => {
+  const ctx = cachedWave(new Map(), {...saved, lyrics:russian});
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu), t=>t.id), [saved.id]);
+  ctx.getRejectedLyricsForTrack = () => ({});
+  ctx.isLyricsCandidateRejected = () => true;
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)), []);
+});
+
+test('invalidating lyrics drops persisted results and prevents late responses restoring them', async () => {
+  const storage = new Map();
+  const ctx = cachedWave(storage);
+  await ctx.buildVibeBatch(nativeRu);
+  ctx.invalidateVibeLanguage(saved);
+  const reopened = cachedWave(storage);
+  reopened.fetch = async () => {
+    reopened.invalidateVibeLanguage(saved);
+    return {json:async()=>({success:true,lyrics:russian})};
+  };
+  assert.deepEqual(Array.from(await reopened.buildVibeBatch(nativeRu)), []);
+  const next = cachedWave(storage);
+  await next.buildVibeBatch(nativeRu);
+  assert.equal(next.calls.length,1);
+});
+
+test('malformed storage is replaced and the oldest results are evicted at capacity', async () => {
+  const key = 'swayin_cache_wave_languages_v1';
+  const storage = new Map([[key,'bad json']]);
+  const ctx = cachedWave(storage);
+  await ctx.buildVibeBatch(nativeRu);
+  const [entry] = JSON.parse(storage.get(key));
+  const rows = Array.from({length:3000},(_,i)=>[String(i),entry[1]]);
+  storage.set(key,JSON.stringify(rows));
+  await cachedWave(storage).buildVibeBatch(nativeRu);
+  const result = JSON.parse(storage.get(key));
+  assert.equal(result.length,3000);
+  assert.equal(result[0][0],'1');
+});
+
+test('editing shared lyrics invalidates every matching recording but keeps other songs', async () => {
+  const storage = new Map();
+  for (const track of [saved, {...saved,id:'live',platform:'ytmusic'},old]) {
+    await cachedWave(storage,track).buildVibeBatch(nativeRu);
+  }
+  const editor = cachedWave(storage);
+  editor.invalidateVibeLanguage({...saved,artist:' RAIN ',title:'rain'});
+  for (const track of [saved, {...saved,id:'live',platform:'ytmusic'},old]) {
+    const next = cachedWave(storage,track);
+    await next.buildVibeBatch(nativeRu);
+    assert.equal(next.calls.length, track === old ? 0 : 1);
+  }
+});
+
+test('an unusable replacement does not inherit the previous lyrics language', async () => {
+  const track = {...saved, lyrics:russian};
+  const ctx = cachedWave(new Map(),track);
+  await ctx.buildVibeBatch(nativeRu);
+  track.lyrics = '[00:01.00]Instrumental';
+  ctx.fetch = async()=>({json:async()=>({success:true,instrumental:true})});
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)), []);
 });
