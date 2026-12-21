@@ -12,6 +12,7 @@ function setup(favorites, query = '') {
     document:{querySelectorAll:()=>[], getElementById:()=>null, querySelector:()=>null},
     localStorage:{getItem:()=>null, setItem(){}}, setTimeout(){}, isStaticTikTokTrack:()=>false,
     sortTracks:list=>list, floatPinned:(_,list)=>list, pinScopeFor:()=>'', getTrackSortMode:()=>'manual',
+    favoritesRecsCached: null,
     renderTracks(el,list){ctx.rows = el._virtualTracks = Array.from(list)},
     playCollectionTracks(list){ctx.queue = Array.from(list)},
     enableTrackSort(options){ctx.reorder = options.onReorder}

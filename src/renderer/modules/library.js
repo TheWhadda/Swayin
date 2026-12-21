@@ -1814,6 +1814,7 @@ window.HomeCache = HomeCache;
       } else {
         animateAddFavoriteTrackRow(state.favorites[0]);
       }
+      if (favoritesRecsCached) loadFavoritesRecommendations();
     }
   }
 
@@ -2348,18 +2349,23 @@ window.HomeCache = HomeCache;
   syncTableSortHeaders('playlist', getTrackSortMode('playlist'));
 
   var favoritesRecsCached = null;
-  var isAddingFavRec = false;
 
   function renderFavoritesRecsRows(recs, listEl, sec) {
     if (!listEl) return;
-    if (listEl._renderedRecs === recs && listEl.children.length > 0) return;
+    const favorites = state.favorites.filter(Boolean);
+    const existingIds = new Set(favorites.map(track => track.id).filter(Boolean));
+    const existingCanon = new Set(favorites.map(getTrackCanonicalId));
+    const existingKeys = new Set(favorites.map(track => getTrackNormalizedKey(track.artist, track.title)));
+    recs = recs.filter(track => track &&
+      !existingIds.has(track.id) &&
+      !existingCanon.has(getTrackCanonicalId(track)) &&
+      !existingKeys.has(getTrackNormalizedKey(track.artist, track.title))
+    ).slice(0, 10);
+    if (sec) sec.classList.toggle('hidden', recs.length === 0);
+    const rendered = listEl._renderedRecs;
+    if (rendered?.length === recs.length && recs.every((track, i) => track === rendered[i])) return;
     listEl._renderedRecs = recs;
     listEl.innerHTML = '';
-    if (!recs || recs.length === 0) {
-      if (sec) sec.classList.add('hidden');
-      return;
-    }
-    if (sec) sec.classList.remove('hidden');
 
     const currentCanonicalId = state.currentTrack ? getTrackCanonicalId(state.currentTrack) : '';
     recs.forEach((track, idx) => {
@@ -2381,17 +2387,7 @@ window.HomeCache = HomeCache;
             if (cIdx !== -1) favoritesRecsCached.splice(cIdx, 1);
           }
 
-          row.remove();
-          if (listEl.querySelectorAll('.track-row').length === 0 && sec) {
-            sec.classList.add('hidden');
-          }
-
-          isAddingFavRec = true;
-          try {
-            toggleFavoriteTrack(track);
-          } finally {
-            isAddingFavRec = false;
-          }
+          toggleFavoriteTrack(track);
         });
         actions.appendChild(addBtn);
       }
@@ -2403,14 +2399,10 @@ window.HomeCache = HomeCache;
     const sec = document.getElementById('favorites-recs-section');
     const listEl = document.getElementById('favorites-recs-list');
     if (!sec || !listEl) return;
-    if (isAddingFavRec) return;
-
     if (localStorage.getItem('swayin_show_fav_recs') === '0' || !state.favorites || !state.favorites.length) {
       sec.classList.add('hidden');
       return;
     }
-
-    sec.classList.remove('hidden');
 
     if (!forceRefresh && favoritesRecsCached) {
       renderFavoritesRecsRows(favoritesRecsCached, listEl, sec);
@@ -2448,19 +2440,7 @@ window.HomeCache = HomeCache;
       });
       const data = await res.json();
       if (data && data.success && Array.isArray(data.tracks)) {
-        const existingIds = new Set(state.favorites.map(t => t && t.id).filter(Boolean));
-        const existingCanon = new Set(state.favorites.map(t => t && (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : t.id)).filter(Boolean));
-        const existingKeys = new Set(state.favorites.map(t => t && (typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : '')).filter(Boolean));
-
-        recs = data.tracks.filter(t => {
-          if (!t) return false;
-          const cid = typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : t.id;
-          const k = typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : '';
-          if (t.id && existingIds.has(t.id)) return false;
-          if (cid && existingCanon.has(cid)) return false;
-          if (k && existingKeys.has(k)) return false;
-          return true;
-        }).slice(0, 10);
+        recs = data.tracks;
       }
     } catch (err) {
       console.error('Failed to fetch favorites recommendations', err);
