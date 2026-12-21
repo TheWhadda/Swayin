@@ -9,6 +9,8 @@ const old = song('Осень'), saved = song('Rain'), fresh = song('Весна')
 function setup() {
   const calls = [];
   const ctx = vm.createContext({
+    AbortSignal, URLSearchParams, lyricsSessionCache: new Map(), wordsSessionCache: new Map(),
+    getRejectedLyricsForTrack: () => null, localStorage: {getItem: () => null},
     calls, state: { history: [old], favorites: [saved] }, myWaveCurrentTracks: [],
     document: { getElementById: () => null }, window: {}, homeMode: 'recent',
     availableModes: () => ['wave'], getAdv: () => true, safeJson: () => null,
@@ -27,7 +29,10 @@ function setup() {
   });
   const ui = read('ui');
   vm.runInContext(ui.slice(ui.indexOf('async function loadHomePage('), ui.indexOf('var vibeGridEl')), ctx);
-  vm.runInContext(read('vibe'), ctx);
+  vm.runInContext(read('vibe'), ctx, {
+    filename: require.resolve('../src/renderer/modules/vibe.js'),
+    importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER
+  });
   return ctx;
 }
 
@@ -111,3 +116,127 @@ for (const path of ['extendMyWaveQueue','ensureInfiniteWaveQueue']) {
     assert.deepEqual(ctx.state.queue, [saved]);
   });
 }
+
+const russian = '[ar:Foreign artist]\n[00:04.12]<00:05.00>Я иду домой по улице и вижу свет в твоём окне';
+const english = 'I will be waiting here for you in the morning';
+const nativeRu = {mode:'familiar', language:'native', native:'ru'};
+
+test('original timed or session lyrics win over title, translations and metadata', async () => {
+  const ctx = setup();
+  const rain = {...saved, language:'en', syncedLyrics:russian, translation:english};
+  ctx.state.favorites = [rain];
+  ctx.lyricsSessionCache.set(old.id + ':auto',{lyrics:english});
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)), [rain]);
+});
+
+test('discoveries and refills use lyrics, including non-English Latin text', async () => {
+  const ctx = setup();
+  ctx.state.serverPort = 1234;
+  ctx.results = [song('Moon'),song('На берегу'),song('Blue')];
+  const lyrics = [russian, english, 'Esta noche quiero cantar contigo para siempre'];
+  const fetchVibe = ctx.fetch;
+  ctx.fetch = async url => {
+    if (!url.includes('/api/lyrics?')) return fetchVibe(url);
+    const title = new URL(url).searchParams.get('title');
+    return {json:async()=>({success:true,lyrics:lyrics[ctx.results.findIndex(t=>t.title===title)]})};
+  };
+  const options = {mode:'discover', language:'native', native:'en'};
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(options)), [ctx.results[1]]);
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch({...options,language:'foreign'}, [ctx.results[0]])), [ctx.results[2]]);
+});
+
+test('offline lyrics use local endpoint only and rejected lyrics fall back to metadata', async () => {
+  const ctx = setup();
+  ctx.state.serverPort = 1234;
+  ctx.getAdv = () => false;
+  ctx.getRejectedLyricsForTrack = track => track.id === old.id ? {} : null;
+  ctx.isLyricsCandidateRejected = () => true;
+  ctx.state.history = [{...old,languageCode:'en-US'}];
+  ctx.fetch = async url => {
+    ctx.calls.push(new URL(url).searchParams.get('online'));
+    return {json:async()=>({success:true,lyrics:russian})};
+  };
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)), [saved]);
+  assert.deepEqual(ctx.calls,['0','0']);
+});
+
+test('any language avoids lyric lookups and lookup failure keeps title fallback', async () => {
+  const ctx = setup();
+  ctx.state.serverPort = 1234;
+  ctx.fetch = async () => { ctx.calls.push('failed'); throw Error('timeout'); };
+  await ctx.buildVibeBatch({...nativeRu,language:'any'});
+  assert.equal(ctx.calls.length,0);
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)), [old]);
+  assert.equal(ctx.calls.length,2);
+});
+
+test('wave reads original word lines and ignores empty LRC headers', async () => {
+  const ctx = setup();
+  ctx.wordsSessionCache.set(old.id,{fullLines:[{text:'Ми з тобою будемо разом і підемо додому коли прийде весна'}]});
+  ctx.state.favorites = [{...saved, lyrics:'[ar:Очень длинное русское имя]\n[00:04.00]'}];
+  const uk = {...nativeRu,native:'uk'};
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(uk)),[old]);
+  assert.deepEqual(Array.from(await ctx.buildVibeBatch(nativeRu)),[]);
+});
+
+test('lyrics lookups have a shared timeout and a bounded online budget', async () => {
+  const ctx = setup();
+  ctx.state.serverPort = 1234;
+  ctx.results = Array.from({length:16},(_,i)=>song('New '+i));
+  ctx.fetch = async (url,init) => {
+    if (url.includes('/api/vibe')) return {json:async()=>({success:true,tracks:ctx.results})};
+    ctx.calls.push({online:new URL(url).searchParams.get('online'),preview:new URL(url).searchParams.get('preview'),signal:init.signal});
+    return {json:async()=>({success:true, lyrics:''})};
+  };
+  await ctx.buildVibeBatch({...nativeRu,mode:'discover'});
+  assert.equal(ctx.calls.filter(entry=>entry.online==='1').length,6);
+  assert.ok(ctx.calls.every(entry=>entry.preview==='1' && entry.signal instanceof AbortSignal));
+  assert.equal(new Set(ctx.calls.map(entry=>entry.signal)).size,2);
+});
+
+for (const timing of ['before','during']) {
+  test('online deadline '+timing+' disk lookup preserves saved lyrics', async () => {
+    const ctx = setup();
+    ctx.state.serverPort = 1234;
+    ctx.results = Array.from({length:7},(_,i)=>song('New '+i));
+    const deadline = new AbortController();
+    ctx.AbortSignal = {timeout: ms => ms === 2200 ? deadline.signal : AbortSignal.timeout(ms)};
+    ctx.fetch = async (url,init) => {
+      if (url.includes('/api/vibe')) return {json:async()=>({success:true,tracks:ctx.results})};
+      const params = new URL(url).searchParams;
+      if (params.get('online') === '1') {
+        await Promise.resolve();
+        if (timing === 'before') {
+          deadline.abort();
+          throw Error('timeout');
+        }
+        return {json:async()=>({success:true,lyrics:''})};
+      }
+      deadline.abort();
+      init.signal.throwIfAborted();
+      return {json:async()=>({success:true, lyrics:russian})};
+    };
+    assert.deepEqual(Array.from(await ctx.buildVibeBatch({...nativeRu,mode:'discover'})), [ctx.results[6]]);
+  });
+}
+
+test('speculative lyrics never replace playback cache or saved files', async () => {
+  const server = fs.readFileSync('src/server/server.js','utf8');
+  const writes = [];
+  const ctx = vm.createContext({
+    lyricsCache:new Map(), fs:{existsSync:()=>false,promises:{writeFile:path=>writes.push(path)}},
+    getCustomLyricsPath:()=>'', legacyCustomLyricsPath:()=>'', getFetchedLyricsPath:()=> 'song.lrc',
+    isInstrumentalOrBreakcore:()=>false, normalizeLyricsProvider:name=>name,
+    fetchLrcLib:async()=>english, hasBrokenLyricText:()=>false, isLyricsExplicit:()=>false
+  });
+  vm.runInContext(server.slice(server.indexOf('async function handleLyrics('),server.indexOf('async function handleSaveCustomLyrics(')),ctx);
+  let result;
+  const res = {writeHead(){}, end:json=>{result=JSON.parse(json)}};
+  await ctx.handleLyrics({},res,'Song','Artist',true,'auto',0,false,true);
+  assert.equal(result.lyrics,english);
+  assert.deepEqual(writes,[]);
+  assert.equal(ctx.lyricsCache.size,0);
+  await ctx.handleLyrics({},res,'Song','Artist',true,'lrclib');
+  assert.equal(writes.length,2);
+  assert.equal(ctx.lyricsCache.size,1);
+});

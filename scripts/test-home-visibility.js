@@ -177,6 +177,15 @@ app.on('browser-window-created', (_,win) => {
       assert.notEqual(bounds.thumb,bounds.background,'Switch thumb must contrast with the track');
       assert.notEqual(bounds.background,'rgba(0, 0, 0, 0)','Enabled switches must have a visible track');
       assert.ok(bounds.fits,'Settings labels and switches fit without overlap');
+      const matches = await win.webContents.executeJavaScript(`(async () => {
+        const filter = await createVibeLanguageFilter({language:'native', native:'ru'});
+        const songs = [
+          {title:'Sky', language:'en', lyrics:'Я иду домой по улице и вижу свет в твоём окне'},
+          {title:'Облака', language:'ru', lyrics:'I will be waiting here for you in the morning'}
+        ];
+        return songs.filter(filter.preferred).map(track => track.title);
+      })()`);
+      assert.deepEqual(matches, ['Sky'], 'The renderer detects the lyrics language before metadata or title');
       console.log('CUSTOM_CHECK home controls',bounds);
       app.exit(0);
     } catch (e) { console.error(e); app.exit(1); }

@@ -1200,7 +1200,7 @@ window.updateLyricsBadge = updateLyricsBadge;
     const rawArt = String(track.artist || '').trim().toLowerCase();
     const rawTit = String(track.title || '').trim().toLowerCase();
     if (rawTit) keys.add(`${rawArt}:${rawTit}`);
-    const { cleanTitle, cleanArtist } = cleanLyricsSearchMetadata(track.title, track.artist);
+    const { cleanTitle, cleanArtist } = cleanLyricsSearchMetadata(track.title || '', track.artist || '');
     const cArt = cleanArtist.toLowerCase();
     const cTit = cleanTitle.toLowerCase();
     if (cTit) keys.add(`${cArt}:${cTit}`);
