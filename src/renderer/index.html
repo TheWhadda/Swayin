@@ -812,24 +812,13 @@ body:not(.home-next-to-search) .bs-home-circle { display: none !important; }
           <form id="vibe-panel">
             <div class="vibe-head">
               <strong data-i18n>My vibe</strong>
-              <button type="submit" disabled class="btn-pill-primary"><span aria-hidden="true">▶</span> <span data-i18n>Start wave</span></button>
-            </div>
-            <div class="vibe-options">
-              <fieldset>
+              <fieldset class="vibe-options">
                 <legend data-i18n>Track selection</legend>
                 <label><input type="radio" name="mode" value="mix" checked><span data-i18n>Balanced</span></label>
                 <label><input type="radio" name="mode" value="familiar"><span data-i18n>Familiar</span></label>
                 <label><input type="radio" name="mode" value="discover"><span data-i18n>Discoveries</span></label>
               </fieldset>
-              <fieldset>
-                <legend data-i18n>Song language (estimated)</legend>
-                <label><input type="radio" name="language" value="any" checked><span data-i18n>Any language</span></label>
-                <label><input type="radio" name="language" value="native"><span data-i18n>Native</span></label>
-                <label><input type="radio" name="language" value="foreign"><span data-i18n>Foreign</span></label>
-              </fieldset>
-              <label id="vibe-native" hidden><span data-i18n>Native language</span>
-                <select name="native"><option value="ru">Русский</option><option value="en">English</option><option value="uk">Українська</option></select>
-              </label>
+              <button type="submit" disabled class="btn-pill-primary"><span aria-hidden="true">▶</span> <span data-i18n-fixed>Start Swayin</span></button>
             </div>
             <div role="status"></div>
           </form>

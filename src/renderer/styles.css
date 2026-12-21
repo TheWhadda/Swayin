@@ -31879,6 +31879,7 @@ html body .favorites-heart-cover svg path {
 
 #discover-home:has(#sp-category-detail:not(.hidden)) #vibe-panel { display: none; }
 #vibe-panel {
+  container: vibe / inline-size;
   margin: 12px 0 22px;
   padding: 18px 22px;
   border-radius: 24px;
@@ -31886,16 +31887,26 @@ html body .favorites-heart-cover svg path {
     var(--md-sys-color-surface-container);
   color: var(--md-sys-color-on-surface);
 }
-.vibe-head, .vibe-options, .vibe-options fieldset {
+.vibe-head, .vibe-options {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
 }
-.vibe-head { justify-content: space-between; font-size: 22px; }
-.vibe-options { gap: 14px 28px; margin-top: 12px; align-items: end; }
-.vibe-options fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
-.vibe-options legend, #vibe-native span, #vibe-panel [role=status] {
+.vibe-head { justify-content: space-between; gap: 14px; }
+.vibe-head strong { font-size: 22px; }
+.vibe-options { border: 0; min-width: 0; padding: 0; margin: 0; }
+.vibe-options legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@container vibe (max-width: 640px) {
+  .vibe-options { order: 1; flex-basis: 100%; }
+}
+#vibe-panel [role=status] {
   display: block;
   font-size: 13px;
   color: var(--md-sys-color-on-surface-variant);
@@ -31912,7 +31923,7 @@ html body .favorites-heart-cover svg path {
   height: 100%;
   cursor: pointer;
 }
-.vibe-options fieldset span, #vibe-native select {
+.vibe-options span {
   display: block;
   padding: 8px 13px;
   border-radius: 20px;
