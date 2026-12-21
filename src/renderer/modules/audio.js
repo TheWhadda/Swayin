@@ -1838,6 +1838,10 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
     applyTrackRenames(track);
     if (typeof queueList === "number") { startIndex = queueList; queueList = state.queue; }
+    if (state.tunedVibe && queueList && queueList !== state.queue && context !== 'tuned-vibe') {
+      state.tunedVibe = null;
+      state.isRadioQueue = state.myWaveActive = false;
+    }
     if (!track || !el.nativeAudio) return;
     const selectedQuality = localStorage.getItem('swayin_audio_quality') || 'medium';
     if (track._preloadedStreamQuality && track._preloadedStreamQuality !== selectedQuality) {
@@ -1864,7 +1868,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
     if (context !== 'album') currentAlbumPlayRunId++;
     state._streamRecoverCount = 0;
-    if (context === 'album' || context === 'playlist' || context === 'favorites' || context === 'search' || context === 'history' || context === 'artist' || context === 'local' || (track && track.platform === 'local')) {
+    if (context === 'album' || context === 'playlist' || context === 'favorites' || context === 'search' || context === 'history' || context === 'artist' || context === 'local' || (track && track.platform === 'local' && !state.tunedVibe)) {
+      state.tunedVibe = null;
       state.isRadioQueue = false;
       state.myWaveActive = false;
     }
@@ -5746,6 +5751,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
   async function extendMyWaveQueue() {
     if (!state.myWaveActive || isExtendingMyWave) return false;
+    if (state.myWaveActive && state.tunedVibe) return replenishTunedVibe();
+    const originalQueue = state.queue;
     isExtendingMyWave = true;
     try {
       const profile = await computeTasteProfile();
@@ -5778,6 +5785,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         })
       });
       const data = await res.json();
+      if (state.queue !== originalQueue) return false;
       if (data.success && Array.isArray(data.tracks) && data.tracks.length > 0) {
         const existingIds = new Set(avoidIds);
         const existingKeys = new Set(avoidKeys);
@@ -5811,6 +5819,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     if (state._waveReplenishBusy) return false;
     const remaining = state.queue.length - 1 - state.queueIndex;
     if (!force && remaining > 3) return false;
+    if (state.myWaveActive && state.tunedVibe) return replenishTunedVibe();
+    const originalQueue = state.queue;
     state._waveReplenishBusy = true;
     try {
       const port = state.serverPort || 38472;
@@ -5844,6 +5854,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         })
       });
       const data = await res.json();
+      if (state.queue !== originalQueue) return false;
       const incoming = Array.isArray(data && data.tracks) ? data.tracks : [];
       const fresh = [];
       for (const t of state.myWaveActive ? filterPickedTracks(incoming) : incoming) {
@@ -5941,6 +5952,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
   function playWaveTracks(tracks) {
     if (!tracks?.length) return;
+    state.tunedVibe = null;
     state.isRadioQueue = true;
     state.myWaveActive = true;
     const startIdx = currentWaveFocusedIndex >= 0 && currentWaveFocusedIndex < tracks.length ? currentWaveFocusedIndex : 0;
