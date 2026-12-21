@@ -1512,6 +1512,7 @@ window.updateLyricsBadge = updateLyricsBadge;
       addRejectedLyricsForTrack(track, state.syncedLyrics, prevId);
     }
 
+    invalidateVibeLanguage(track);
     lyricsSessionCache.delete(lyricsCacheKey);
     for (const k of Array.from(lyricsSessionCache.keys())) {
       if (k.startsWith(trackId) || (currentTitle && k.includes(currentTitle.toLowerCase()))) {
@@ -1590,6 +1591,7 @@ window.updateLyricsBadge = updateLyricsBadge;
     const bestCandidate = validCandidates[0];
     const bestLyrics = bestCandidate.syncedLyrics || bestCandidate.plainLyrics || bestCandidate.lyrics;
 
+    invalidateVibeLanguage(track);
     lyricsSessionCache.set(lyricsCacheKey, {
       success: true,
       lyrics: bestLyrics,
@@ -6388,8 +6390,9 @@ window.updateLyricsBadge = updateLyricsBadge;
     const rawText = el.customLyricsTextarea.value;
     const text = rawText.trim();
 
-    const title = state.currentTrack.title || '';
-    const artist = state.currentTrack.artist || '';
+    const targetTrack = state.currentTrack;
+    const title = targetTrack.title || '';
+    const artist = targetTrack.artist || '';
     const preservedProvider = normalizeLyricsProviderClient(state.lyricsProvider) || 'local';
 
     const allOldLines = state.syncedLyrics || [];
@@ -6431,6 +6434,7 @@ window.updateLyricsBadge = updateLyricsBadge;
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Save failed');
 
+      invalidateVibeLanguage(targetTrack);
       showToast(text ? 'Lyrics saved successfully' : 'Lyrics removed', 'info');
       closeCustomLyricsEditor();
       lyricsSessionCache.clear();
@@ -6681,6 +6685,7 @@ window.updateLyricsBadge = updateLyricsBadge;
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'Save failed');
 
+      invalidateVibeLanguage(targetTrack);
       showToast('Synced lyrics saved', 'info');
       closeSyncMode();
       lyricsSessionCache.clear();
