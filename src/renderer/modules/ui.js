@@ -10348,6 +10348,7 @@ function bindCoverHoldZoom(wrapEl) {
       if (curIdx === focusedIndex) {
         setExact(null);
         if (mode === 'wave') {
+          state.tunedVibe = null;
           state.isRadioQueue = true;
           state.myWaveActive = true;
           const waveQueue = [...myWaveCurrentTracks];
@@ -10794,7 +10795,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.isHotPicks = false;
       state.hotPicksTitle = '';
 
-      if (uniqueTracks.length < 5) {
+      if (uniqueTracks.length === 0) {
         try {
           const hotRes = await fetch(`http://127.0.0.1:${state.serverPort}/api/hot?limit=12`);
           const hotData = await hotRes.json();
@@ -12995,6 +12996,7 @@ function bindCoverHoldZoom(wrapEl) {
       const sync = () => {
         input.checked = getAdv(key, key !== 'home_chart');
         block.toggleAttribute('data-home-hidden', !input.checked);
+        if (key === 'my_wave') document.getElementById('vibe-panel').hidden = !input.checked;
       };
       sync();
       input.addEventListener('change', () => {

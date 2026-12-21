@@ -1239,7 +1239,7 @@ function normalizeTrack(track) {
 function normalizeArtistName(name) {
   return String(name || '')
     .replace(/\b(official|vevo|records|topic)\b/gi, '')
-    .replace(/[^\w\s&-]/g, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}_\s&-]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
