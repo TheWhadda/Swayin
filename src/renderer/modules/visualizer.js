@@ -660,7 +660,7 @@ window.scrubProgress = scrubProgress;
 
       try {
         const activeTrim = state.currentTrack ? getTrackTrim(state.currentTrack) : null;
-        if (!state.isLoadingTrack && state.isPlaying && activeTrim && Number.isFinite(activeTrim.end) && activeTrim.end > (activeTrim.start || 0) + 1.5 && el.nativeAudio && !isDraggingScrubber) {
+        if (!state._pendingTrackSwitch && !state.isLoadingTrack && state.isPlaying && activeTrim && Number.isFinite(activeTrim.end) && activeTrim.end > (activeTrim.start || 0) + 1.5 && el.nativeAudio && !isDraggingScrubber) {
           if (activeTrim.start > 0 && el.nativeAudio.currentTime < activeTrim.start - 0.25) {
             el.nativeAudio.currentTime = activeTrim.start;
           } else if (activeTrim.end > activeTrim.start && el.nativeAudio.currentTime >= activeTrim.end) {

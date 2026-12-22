@@ -6703,8 +6703,9 @@ window.HomeCache = HomeCache;
           playSmooth();
         }
       } else if (trackToDownload) {
-        playTrack(trackToDownload).then(() => {
-          if (el.nativeAudio) {
+        const track = trackToDownload;
+        playTrack(track).then(started => {
+          if (started && state.currentTrack === track && el.nativeAudio) {
             el.nativeAudio.currentTime = targetSec;
             playSmooth();
           }
@@ -6717,11 +6718,13 @@ window.HomeCache = HomeCache;
   if (btnCcPreview) {
     btnCcPreview.addEventListener('click', async () => {
       if (!trackToDownload) return;
-      if (!isSameTrack(state.currentTrack, trackToDownload)) {
-        await playTrack(trackToDownload);
+      const track = trackToDownload;
+      const start = trimDraft.start;
+      if (!isSameTrack(state.currentTrack, track) && !await playTrack(track)) {
+        return;
       }
-      if (el.nativeAudio) {
-        el.nativeAudio.currentTime = trimDraft.start;
+      if (isSameTrack(state.currentTrack, track) && el.nativeAudio) {
+        el.nativeAudio.currentTime = start;
         playSmooth();
       }
     });

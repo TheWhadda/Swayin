@@ -9,35 +9,146 @@ const audio = fs.readFileSync('src/renderer/modules/audio.js','utf8');
 const id = 'DJ2mptYERQ0';
 const proxy = 'http://127.0.0.1:38472/api/audio-proxy?url=fixture';
 
-test('switching tracks releases outgoing audio before stream lookup except during crossfade', async () => {
-  const start = audio.indexOf('async function playTrack(');
-  const end = audio.indexOf('sendStateToServer();', start);
-  const noop = () => {};
-  for (const crossfade of [false, true]) {
-    const calls = [];
-    const nativeAudio = {
-      src: proxy, paused: false, currentTime: 32,
-      pause() { this.paused = true; },
-      removeAttribute(key) { delete this[key]; },
-      load() { calls.push(this.src); }
-    };
-    const ctx = {
-      state: {currentTrack: {id: 'old'}, isPlaying: true}, el: {nativeAudio},
-      crossfadeFadeInPending: crossfade, syncState: null, hlsInstance: null,
-      localStorage: {getItem: noop}, navigatingBack: false, currentAlbumPlayRunId: 0,
-      repairTikTokTrack: noop, flushTrackStatsSession: noop, resetTrackStatsSession: noop,
-      getRamPrefetchedEntry: noop, applyTrackRenames: noop, prioritizeTrackStream: noop,
-      resetLevelWatcher: noop, pushPlayHistory: noop, initAudioContext: noop,
-      updatePlayPauseButton: noop, stopCrossfadeTail: () => calls.push('stop tail'),
-      audioEngine: {audioSettings: {echo: 20}, flushEffects: () => calls.push('flush')}
-    };
-    const freshness = audio.slice(audio.indexOf('function isPreparedStreamFresh('), audio.indexOf('async function preloadNextTrackStream('));
-    vm.runInNewContext(freshness + audio.slice(start, end) + '}', ctx);
-    await ctx.playTrack({id: 'next'});
-    assert.equal(nativeAudio.src, crossfade ? proxy : undefined);
-    assert.equal(nativeAudio.paused, !crossfade);
-    assert.deepEqual(calls, crossfade ? [] : ['stop tail', undefined, 'flush']);
+function handoffPlayer(fetch) {
+  const audioElements = [];
+  class Audio extends EventTarget {
+    constructor() {
+      super();
+      this.paused = true;
+      this.readyState = 0;
+      this.currentTime = 0;
+      audioElements.push(this);
+    }
+    getAttribute(key) { return this[key] || null; }
+    removeAttribute(key) { delete this[key]; }
+    replaceWith() {}
+    load() {}
+    pause() { this.paused = true; }
   }
+  const old = { id: 'old', title: 'Old', platform: 'youtube' };
+  const oldAudio = Object.assign(new Audio(), {
+    src: proxy, paused: false, readyState: 4, currentTime: 32, id: 'native-audio'
+  });
+  const errors = [];
+  const starts = [];
+  const state = {
+    currentTrack: old, isPlaying: true, serverPort: 38472, loadToken: 1,
+    queue: [old], queueIndex: 0, queueHistory: [0], history: [old], playlists: []
+  };
+  const ctx = {
+    AbortController, Audio, HTMLMediaElement: { HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 },
+    setTimeout, clearTimeout, fetch, window: {},
+    navigator: { onLine: true }, state, el: { nativeAudio: oldAudio },
+    syncState: null, audioEngine: null, hlsInstance: null, crossfadeFadeInPending: false,
+    navigatingBack: false, currentAlbumPlayRunId: 0, cachedTrackIds: new Set(),
+    streamInfoClientInflight: new Map(), ramPrefetchInflight: new Map(),
+    currentAudioOutputDeviceId: 'default',
+    localStorage: { getItem: () => null, setItem() {} },
+    document: { getElementById: () => null, body: { classList: { remove() {} } } },
+    showToast: message => errors.push(message),
+    isSameTrack: (left, right) => left?.id === right?.id,
+    getShuffleTrackId: track => track.id,
+    formatDuration: String, cleanTrackId: String,
+    startAudioElementSource(url, { prepared }) { starts.push({ url, prepared }); },
+    pauseSmooth() {
+      ctx.cancelPendingTrackSwitch();
+      oldAudio.pause();
+      state.isPlaying = false;
+    }
+  };
+  for (const name of [
+    'repairTikTokTrack', 'getRamPrefetchedEntry', 'stripYoutubeTopic', 'applyTrackRenames',
+    'prioritizeTrackStream', 'isTrackLocallyCached', 'hasManualRecording', 'isStaticTikTokTrack',
+    'getStreamInflightKey', 'getAudioCacheKey', 'flushTrackStatsSession', 'resetTrackStatsSession',
+    'resetLevelWatcher', 'pushPlayHistory', 'stopCrossfadeTail', 'initAudioContext',
+    'updatePlayPauseButton', 'sendStateToServer', 'resetAudioBufferUI', 'clearPlaybackStallTimer',
+    'emitPluginEvent', 'recordPlayedIndex', 'saveLastPlaybackState', 'recordSmartShuffleTrack',
+    'updateQueueBadge', 'updateHistoryBadge', 'updateNowPlayingUI', 'pruneRamPrefetchForQueue',
+    'releaseActiveRamBlobIfStale', 'bindPlaybackAudio', 'syncPlaybackMetadata', 'applyAudioSettings',
+    'playEditedSource', 'loadSyncedLyrics'
+  ]) ctx[name] = () => {};
+  ctx.manualSourceParams = () => '';
+  function section(start, end) {
+    return audio.slice(audio.indexOf(start), audio.indexOf(end, audio.indexOf(start)));
+  }
+  vm.runInNewContext(section('var initialLoadWatchdogTimer', 'function clearPlaybackLoadingUI(') +
+    section('function isPreparedStreamFresh(', 'async function preloadNextTrackStream(') +
+    section('function commitTrackSelection(', 'function pauseSmooth(') +
+    section('function togglePlayPause(', "  window.addEventListener('keydown'"), ctx);
+  return { ctx, state, old, oldAudio, starts, errors, audioElements };
+}
+
+const readyStream = { success: true, streamUrl: 'http://127.0.0.1:38472/new' };
+const newTrack = { id: 'new', title: 'New', thumbnail: 'fixture', platform: 'youtube' };
+const flush = () => new Promise(setImmediate);
+
+test('a stream lookup failure leaves the outgoing track playing and preserves its queue and position', async () => {
+  const request = Promise.withResolvers();
+  const player = handoffPlayer(() => request.promise);
+  const next = { ...newTrack };
+  const result = player.ctx.playTrack(next, [next], 0);
+  assert.equal(player.state.currentTrack, player.old);
+  assert.equal(player.oldAudio.paused, false);
+  request.resolve({ json: async () => ({ success: false, error: 'Stream resolution timed out' }) });
+  await result;
+  assert.equal(player.state.currentTrack, player.old);
+  assert.deepEqual(player.state.queue, [player.old]);
+  assert.equal(player.oldAudio.src, proxy);
+  assert.equal(player.oldAudio.currentTime, 32);
+  assert.equal(player.oldAudio.paused, false);
+  assert.match(player.errors[0], /Stream resolution timed out/);
+  player.ctx.togglePlayPause();
+  assert.equal(player.oldAudio.paused, true);
+});
+
+test('a media error after stream lookup leaves the outgoing track playable', async () => {
+  const player = handoffPlayer(async url => ({
+    json: async () => url.includes('forceYtDlp=1') ? { success: false } : readyStream
+  }));
+  const result = player.ctx.playTrack({ ...newTrack });
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  assert.equal(incoming.src, readyStream.streamUrl);
+  incoming.error = { code: 4 };
+  incoming.dispatchEvent(new Event('error'));
+  await result;
+  assert.equal(player.ctx.el.nativeAudio, player.oldAudio);
+  assert.equal(player.oldAudio.paused, false);
+  assert.deepEqual(player.starts, []);
+  assert.match(player.errors[0], /media code 4/);
+});
+
+test('playback switches to the prepared audio element only after canplay', async () => {
+  const player = handoffPlayer(async () => ({ json: async () => readyStream }));
+  const next = { ...newTrack };
+  const result = player.ctx.playTrack(next, [next], 0);
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  assert.equal(player.state.currentTrack, player.old);
+  assert.equal(player.oldAudio.paused, false);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await result;
+  assert.equal(player.ctx.el.nativeAudio, incoming);
+  assert.equal(player.state.currentTrack, next);
+  assert.equal(player.state.queue[0], next);
+  assert.equal(player.oldAudio.paused, true);
+  assert.equal(player.starts[0].prepared.audio, incoming);
+  assert.deepEqual(player.errors, []);
+});
+
+test('pausing during a switch cancels the prepared track', async () => {
+  const player = handoffPlayer(async () => ({ json: async () => readyStream }));
+  const result = player.ctx.playTrack({ ...newTrack });
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  player.ctx.togglePlayPause();
+  incoming.dispatchEvent(new Event('canplay'));
+  await result;
+  assert.equal(player.state.currentTrack, player.old);
+  assert.equal(player.oldAudio.paused, true);
+  assert.deepEqual(player.starts, []);
+  assert.deepEqual(player.errors, []);
 });
 
 function player(onProbe) {

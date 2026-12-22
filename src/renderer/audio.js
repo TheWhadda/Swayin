@@ -6,6 +6,7 @@
     constructor() {
       this.ctx = null;
       this.mediaSource = null;
+      this.mediaSources = new WeakMap();
       this.graphInitialized = false;
 
       this.stdInput = null;
@@ -123,15 +124,24 @@
 
       if (this._attachedElement !== audioElement) {
         this._attachedElement = audioElement;
-        audioElement.addEventListener('play', () => this.resumeAudioContext());
-        audioElement.addEventListener('pause', () => this.suspendAudioContextDebounced(5000));
-        audioElement.addEventListener('ended', () => this.suspendAudioContextDebounced(5000));
+        if (!this.mediaSources.has(audioElement)) {
+          this.mediaSources.set(audioElement, this.ctx.createMediaElementSource(audioElement));
+          audioElement.addEventListener('play', () => {
+            if (this._attachedElement === audioElement) this.resumeAudioContext();
+          });
+          for (const event of ['pause', 'ended']) {
+            audioElement.addEventListener(event, () => {
+              if (this._attachedElement === audioElement) this.suspendAudioContextDebounced(5000);
+            });
+          }
+        }
+        if (this.mediaSource) this.mediaSource.disconnect();
+        this.mediaSource = this.mediaSources.get(audioElement);
+        this._routingState = '';
       }
 
       if (!this.graphInitialized) {
         try {
-          this.mediaSource = this.ctx.createMediaElementSource(audioElement);
-
           this.stdInput = this.ctx.createGain();
           this.hqInput = this.ctx.createGain();
 
@@ -251,6 +261,7 @@
         }
       }
 
+      this._updateRouting();
       this.applySettings();
       if (audioElement.paused) this.suspendAudioContextDebounced(5000);
     }
