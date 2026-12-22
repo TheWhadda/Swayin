@@ -97,7 +97,9 @@ for (const signedIn of [false,true]) test('YouTube preview with sign-in ' + sign
 
 for (const [exactLookupFails, description] of [
   [false, 'can use the fallback while the primary lookup is pending'],
-  [true, 'can try the saved recording after both exact-ID lookups fail']
+  [true, 'can try the saved recording after both exact-ID lookups fail'],
+  ['stall', 'leaves time for a saved recording when exact-ID lookup stalls'],
+  ['late', 'can still use an exact recording that becomes ready after fallback starts']
 ]) test('ordinary Song 2 playback ' + description, async t => {
   t.mock.timers.enable({apis:['setTimeout']});
   const id = 'SSbBvKaM6sk';
@@ -105,6 +107,7 @@ for (const [exactLookupFails, description] of [
   const streamUrl = 'https://example.org/song-2';
   const attempts = [];
   const native = Promise.withResolvers();
+  const saved = Promise.withResolvers();
   const ctx = {...fixture(),sourceCycleState:new Map(),require,ACTIVE_PORT:38472,normalizeSoundCloudUrl:x=>x,
     streamUrlCache:new Map(),streamInfoInflight:new Map(),scStreamMetaByUrl:new Map(),boundMap(){},
     findDownloadedFile:async () => null,saveTrackSource(){},hasYtLoginCookies:() => true,
@@ -113,6 +116,7 @@ for (const [exactLookupFails, description] of [
     executeYtDlp:async args => {
       const candidateId = new URL(args.at(-1)).searchParams.get('v');
       attempts.push(candidateId);
+      if (exactLookupFails === 'late' && candidateId === savedId) return saved.promise;
       return exactLookupFails && candidateId === id ? '' : streamUrl;
     },verifyStreamPlayable:async url => url === streamUrl,clearTimeout,setTimeout};
   vm.runInNewContext(section('function isStrictYtVideoId(', 'function isStreamCacheExpired(') +
@@ -131,14 +135,27 @@ for (const [exactLookupFails, description] of [
     assert.deepEqual([...attempts],[id]);
     if (exactLookupFails) {
       assert.equal(result,undefined);
-      native.resolve(null);
+      if (exactLookupFails === 'stall' || exactLookupFails === 'late') {
+        t.mock.timers.tick(4800);
+        await flush();
+        assert.deepEqual([...attempts],[id,savedId]);
+        if (exactLookupFails === 'late') {
+          native.resolve(streamUrl);
+          await flush();
+          assert.equal(result?.resolvedId, id);
+          saved.resolve('');
+        }
+      } else {
+        native.resolve(null);
+      }
       await request;
       assert.deepEqual([...attempts],[id,savedId]);
     }
-    assert.equal(result?.resolvedId,exactLookupFails ? savedId : id);
+    assert.equal(result?.resolvedId,exactLookupFails && exactLookupFails !== 'late' ? savedId : id);
     assert.equal(result.rawStreamUrl,streamUrl);
   } finally {
     native.resolve(null);
+    saved.resolve('');
     await request;
   }
 });

@@ -9292,28 +9292,27 @@ function bindCoverHoldZoom(wrapEl) {
     }
   }
 
+  let miniProgressBound = false;
   function initMiniCapsuleInteractions() {
     const pb = document.getElementById('playbar');
-    const audio = el.nativeAudio || document.getElementById('native-audio');
-    if (audio && !audio._miniProgressBound) {
-      audio._miniProgressBound = true;
-      audio.addEventListener('timeupdate', syncMiniProgressFromAudio);
-      audio.addEventListener('progress', syncMiniProgressFromAudio);
-      audio.addEventListener('canplay', syncMiniProgressFromAudio);
-      audio.addEventListener('playing', syncMiniProgressFromAudio);
-      audio.addEventListener('seeking', syncMiniProgressFromAudio);
-      audio.addEventListener('seeked', syncMiniProgressFromAudio);
-      audio.addEventListener('loadedmetadata', syncMiniProgressFromAudio);
-      audio.addEventListener('durationchange', syncMiniProgressFromAudio);
-      audio.addEventListener('emptied', () => {
-        if (pb) {
-          pb.style.setProperty('--mini-progress', '0%');
-          pb.style.setProperty('--buffered-pct', '0%');
+    if (!miniProgressBound) {
+      miniProgressBound = true;
+      for (const event of ['timeupdate', 'progress', 'canplay', 'playing', 'seeking', 'seeked', 'loadedmetadata', 'durationchange']) {
+        document.addEventListener(event, e => {
+          if (e.target === el.nativeAudio) syncMiniProgressFromAudio();
+        }, true);
+      }
+      document.addEventListener('emptied', e => {
+        if (e.target !== el.nativeAudio) return;
+        const playbar = document.getElementById('playbar');
+        if (playbar) {
+          playbar.style.setProperty('--mini-progress', '0%');
+          playbar.style.setProperty('--buffered-pct', '0%');
         }
         if (typeof window.resetAudioBufferUI === 'function') {
           window.resetAudioBufferUI();
         }
-      });
+      }, true);
     }
     if (pb && !pb._miniScrubBound) {
       pb._miniScrubBound = true;
@@ -16591,7 +16590,7 @@ function bindCoverHoldZoom(wrapEl) {
         const audio = el.nativeAudio;
         const seekRatio = (typeof data.progress === 'number' && data.progress > 0 && data.progress < 1) ? data.progress : 0.45;
         const wantsMidSeek = data.seekMiddle !== false;
-        const bindRecapMidSeek = () => {
+        const bindRecapMidSeek = audio => {
           if (!audio) return;
           if (audio._recapSeekHandler) {
             audio.removeEventListener('loadedmetadata', audio._recapSeekHandler);
@@ -16599,6 +16598,12 @@ function bindCoverHoldZoom(wrapEl) {
             audio._recapSeekHandler = null;
           }
           const onReady = () => {
+            if (el.nativeAudio !== audio || !isSameTrack(state.currentTrack, target)) {
+              audio.removeEventListener('loadedmetadata', onReady);
+              audio.removeEventListener('canplay', onReady);
+              audio._recapSeekHandler = null;
+              return;
+            }
             if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
             audio.currentTime = Math.floor(audio.duration * seekRatio);
             if (audio._recapSeekHandler) {
@@ -16607,20 +16612,24 @@ function bindCoverHoldZoom(wrapEl) {
               audio._recapSeekHandler = null;
             }
           };
-          audio._recapSeekHandler = onReady;
-          audio.addEventListener('loadedmetadata', onReady);
-          audio.addEventListener('canplay', onReady);
+          if (Number.isFinite(audio.duration) && audio.duration > 0) onReady();
+          else {
+            audio._recapSeekHandler = onReady;
+            audio.addEventListener('loadedmetadata', onReady);
+            audio.addEventListener('canplay', onReady);
+          }
         };
 
         if (!state.currentTrack || !isSameTrack(state.currentTrack, target)) {
-          if (wantsMidSeek) bindRecapMidSeek();
-          window.playTrack(target, [target], 0, 'recap');
+          window.playTrack(target, [target], 0, 'recap').then(started => {
+            if (started && wantsMidSeek) bindRecapMidSeek(el.nativeAudio);
+          });
         } else {
           if ((data.seekMiddle || typeof data.progress === 'number') && audio) {
             if (Number.isFinite(audio.duration) && audio.duration > 0) {
               audio.currentTime = Math.floor(audio.duration * seekRatio);
             } else {
-              bindRecapMidSeek();
+              bindRecapMidSeek(audio);
             }
           }
           if (audio && audio.paused && typeof window.playSmooth === 'function') {
