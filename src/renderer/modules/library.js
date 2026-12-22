@@ -8335,6 +8335,7 @@ window.HomeCache = HomeCache;
     return { day: today, mixes: generatedMixes };
   }
 
+  const startingMixes = new Map();
   async function renderMadeForYou(commitRefresh = false) {
     if (btnRegenMixes?.disabled && !commitRefresh) return;
     const sec = document.getElementById('sp-made-sec');
@@ -8482,12 +8483,38 @@ window.HomeCache = HomeCache;
     const target = commitRefresh ? document.createDocumentFragment() : row;
     if (!commitRefresh) row.innerHTML = '';
 
-    const addMixPlayButton = (card, title, onPlay) => {
+    const addMixPlayButton = (card, id, title, onPlay) => {
       const cover = card.querySelector('.sp-card-cover');
       const button = createCoverPlayButton(title);
       button.classList.add('mix-cover-play');
+      const progress = document.createElement('progress');
+      progress.className = 'next-track-progress';
+      progress.setAttribute('aria-hidden', 'true');
+      button.appendChild(progress);
       cover.appendChild(button);
-      cover.addEventListener('click', onPlay);
+      const showLoading = pending => {
+        button.setAttribute('aria-busy', 'true');
+        button.setAttribute('aria-label', `${t('Loading mix')} · ${title}`);
+        pending.then(() => {
+          button.removeAttribute('aria-busy');
+          setRowPlayAction(button, false);
+        });
+      };
+      if (startingMixes.has(id)) showLoading(startingMixes.get(id));
+      cover.addEventListener('click', async () => {
+        if (startingMixes.has(id)) return;
+        const { promise, resolve } = Promise.withResolvers();
+        startingMixes.set(id, promise);
+        showLoading(promise);
+        try {
+          await onPlay();
+        } catch (_) {
+          showToast(t('Could not start mix'), 'error');
+        } finally {
+          startingMixes.delete(id);
+          resolve();
+        }
+      });
     };
 
     if (hasWave) {
@@ -8510,7 +8537,7 @@ window.HomeCache = HomeCache;
         }
       });
       decorateSupermixCard(myWaveCard, tracks);
-      addMixPlayButton(myWaveCard, 'Supermix', () => playWaveTracks(tracks));
+      addMixPlayButton(myWaveCard, 'supermix', 'Supermix', () => playWaveTracks(tracks, true));
       target.appendChild(myWaveCard);
     }
 
@@ -8579,7 +8606,7 @@ window.HomeCache = HomeCache;
           }
         }
       });
-      addMixPlayButton(card, title, () => playCollectionTracks(mix.tracks, 'album'));
+      addMixPlayButton(card, mix.id || `daily-mix-${i + 1}`, title, () => playCollectionTracks(mix.tracks, 'album', false, true));
       target.appendChild(card);
     });
 
@@ -9723,6 +9750,7 @@ window.HomeCache = HomeCache;
             feed._lastSig = '';
             renderSidebarLibraryFeed(false);
           }
+          if (typeof prefetchUpcomingQueueStreams === 'function') prefetchUpcomingQueueStreams();
         });
       }
       frag.appendChild(autoplayBar);

@@ -31963,11 +31963,15 @@ html body .favorites-heart-cover svg path {
   position: relative;
 }
 
-:is(#btn-next, #btn-tvk-next)[aria-busy="true"] > svg {
+.mix-cover-play[aria-busy="true"] {
+  opacity: 1;
+}
+
+:is(#btn-next, #btn-tvk-next, .mix-cover-play)[aria-busy="true"] > svg {
   visibility: hidden;
 }
 
-:is(#btn-next, #btn-tvk-next)[aria-busy="true"] > .next-track-progress {
+:is(#btn-next, #btn-tvk-next, .mix-cover-play)[aria-busy="true"] > .next-track-progress {
   position: absolute;
   inset: 0;
   margin: auto;
@@ -31986,12 +31990,17 @@ html body .favorites-heart-cover svg path {
   display: none;
 }
 
+.mix-cover-play[aria-busy="true"] > .next-track-progress {
+  inline-size: 24px;
+  block-size: 24px;
+}
+
 @keyframes next-track-spin {
   to { rotate: 1turn; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is(#btn-next, #btn-tvk-next)[aria-busy="true"] > .next-track-progress {
+  :is(#btn-next, #btn-tvk-next, .mix-cover-play)[aria-busy="true"] > .next-track-progress {
     animation: none;
   }
 }

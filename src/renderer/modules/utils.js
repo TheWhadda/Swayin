@@ -1508,7 +1508,9 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         e.stopPropagation();
         const val = opt.dataset.val;
         if (val) {
+          const changed = localStorage.getItem('swayin_audio_quality') !== val;
           localStorage.setItem('swayin_audio_quality', val);
+          if (changed) window.refreshUpcomingQueueAudio?.();
           applySelection(val);
         }
         drop.classList.remove('open');

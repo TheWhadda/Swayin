@@ -1461,6 +1461,10 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         }
       }
     }
+    for (const track of upcomingQueueAudio.keys()) {
+      const key = getAudioCacheKey(track);
+      if (key) keepKeys.add(key);
+    }
     for (const k of Array.from(ramPrefetchCache.keys())) {
       if (!keepKeys.has(k)) {
         evictRamPrefetchEntry(k);
@@ -1476,6 +1480,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
   }
 
   function clearRamPrefetchCache() {
+    pruneUpcomingQueueAudio();
     for (const ctrl of ramPrefetchInflight.values()) {
       try { ctrl.abort(); } catch (_) {}
     }
@@ -1491,7 +1496,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     clearRamPrefetchCache();
   });
 
-  async function warmUpNextAudioBuffer(streamUrl, track, quality) {
+  async function warmUpNextAudioBuffer(streamUrl, track, quality, signal) {
     if (!streamUrl || typeof streamUrl !== 'string') return;
     if (streamUrl.includes('.m3u8') || streamUrl.includes('/api/local-track') || streamUrl.startsWith('blob:') || streamUrl.startsWith('file:')) return;
     const key = getAudioCacheKey(track);
@@ -1503,7 +1508,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     ramPrefetchInflight.set(key, ctrl);
     const timeoutId = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 25000);
     try {
-      const resp = await fetch(streamUrl, { cache: 'no-store', signal: ctrl.signal, priority: 'low' });
+      const requestSignal = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
+      const resp = await fetch(streamUrl, { cache: 'no-store', signal: requestSignal, priority: 'low' });
       if (!resp || !resp.ok) return;
       const contentLen = parseInt(resp.headers.get('content-length') || '0', 10);
       if (contentLen > RAM_PREFETCH_SINGLE_CAP) return;
@@ -1533,7 +1539,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         if (total < 16384 || total > RAM_PREFETCH_SINGLE_CAP) return;
         blob = new Blob([ab], { type: contentType });
       }
-      if (!blob || ctrl.signal.aborted) return;
+      if (!blob || requestSignal.aborted) return;
       const blobUrl = URL.createObjectURL(blob);
       const curEntry = ramPrefetchCache.get(key) || {
         key,
@@ -1556,6 +1562,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         track._preloadedAt = Date.now();
         track._preloadedStreamQuality = quality || 'medium';
       }
+      return blobUrl;
     } catch (_) {
     } finally {
       clearTimeout(timeoutId);
@@ -1569,13 +1576,14 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
   function getStreamInflightKey(track, quality) {
     if (!track) return '';
-    if (track.manualSoundCloud || track.manualYouTube) return getAudioCacheKey(track) + '::' + (quality || 'medium');
+    const format = (quality || 'medium') + (localStorage.getItem('swayin_library_streaming') === '1' ? '::library' : '');
+    if (track.manualSoundCloud || track.manualYouTube) return getAudioCacheKey(track) + '::' + format;
     const base = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(track) : '')
       || track.resolvedYtId
       || track.id
       || track.url
       || `${track.artist || ''}::${track.title || ''}`;
-    return base ? `${String(base).toLowerCase()}::${quality || 'medium'}` : '';
+    return base ? `${String(base).toLowerCase()}::${format}` : '';
   }
 
   function isPreparedStreamFresh(track, minFreshMs = 0) {
@@ -1589,28 +1597,39 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
   }
 
-  async function preloadNextTrackStream(minFreshMs = 0) {
-    if (!state.queue || state.queueIndex < 0) return;
-    const nextIdx = getSmartPeekNextIndex(1);
-    const nextTrack = (nextIdx >= 0 && nextIdx < state.queue.length) ? state.queue[nextIdx] : null;
-    if (!nextTrack || nextTrack.isCached || nextTrack.platform === 'local' || isStaticTikTokTrack(nextTrack)) return;
+  function getLocalPlaybackSource(track) {
+    if (track.platform === 'local') {
+      return track.url || (track.path ? (track.path.startsWith('file:') ? track.path : 'file://' + encodeURI(track.path)) : `http://127.0.0.1:${state.serverPort}/api/library-file?id=${encodeURIComponent(track.id)}`);
+    }
+    if (hasManualRecording(track)) return '';
+    if (!track.isCached && !isStaticTikTokTrack(track) && !(track.id && cachedTrackIds.has(cleanTrackId(track.id)))) return '';
+    const id = cleanTrackId(track._cachedId || track.resolvedYtId || track.id || '');
+    return `http://127.0.0.1:${state.serverPort}/api/local-track?id=${encodeURIComponent(id)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}`;
+  }
+
+  async function preloadNextTrackStream(minFreshMs = 0, nextTrack = state.queue?.[getSmartPeekNextIndex(1)], ctrl = new AbortController()) {
+    if (!nextTrack) return null;
+    const localSource = getLocalPlaybackSource(nextTrack);
+    if (localSource) return { success: true, isLocal: true, streamUrl: localSource };
     const curQuality = localStorage.getItem('swayin_audio_quality') || 'medium';
     const cachedRam = getRamPrefetchedEntry(nextTrack, curQuality);
-    if (cachedRam && cachedRam.blobUrl) {
-      nextTrack._preloadedStreamUrl = cachedRam.blobUrl;
-      nextTrack._preloadedRawStreamUrl = cachedRam.rawStreamUrl || '';
-      nextTrack._preloadedAt = cachedRam.ts;
-      nextTrack._preloadedStreamQuality = curQuality;
-      return;
-    }
-    if (nextTrack._preloadedStreamUrl && nextTrack._preloadedStreamQuality === curQuality &&
-        isPreparedStreamFresh(nextTrack, minFreshMs)) {
-      warmUpNextAudioBuffer(nextTrack._preloadedStreamUrl, nextTrack, curQuality);
-      return;
+    const previousUrl = cachedRam?.blobUrl ||
+      (nextTrack._preloadedStreamQuality === curQuality && isPreparedStreamFresh(nextTrack, minFreshMs)
+        ? nextTrack._preloadedStreamUrl : '');
+    if (previousUrl) {
+      return {
+        success: true,
+        streamUrl: previousUrl,
+        isHls: previousUrl.includes('.m3u8'),
+        rawStreamUrl: nextTrack._preloadedRawStreamUrl,
+        sourceMeta: nextTrack._preloadedSourceMeta,
+        resolvedId: nextTrack.resolvedYtId,
+        preparedAt: nextTrack._preloadedAt
+      };
     }
     const inflightKey = getStreamInflightKey(nextTrack, curQuality);
-    if (inflightKey && streamInfoClientInflight.has(inflightKey)) return;
-    const ctrl = new AbortController();
+    const inflight = inflightKey && streamInfoClientInflight.get(inflightKey);
+    if (inflight && !inflight.controller?.signal.aborted) return inflight.promise;
     const resolvedId = nextTrack.resolvedYtId || nextTrack.id;
     const qQuality = encodeURIComponent(curQuality);
     const qFallback = encodeURIComponent(nextTrack.searchQuery || ((nextTrack.artist ? nextTrack.artist + ' - ' : '') + (nextTrack.title || '')));
@@ -1621,7 +1640,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       try {
         const res = await fetch(fetchUrl, { signal: ctrl.signal });
         const data = await res.json();
-        if (data && data.success && data.streamUrl) {
+        if (!ctrl.signal.aborted && data && data.success && data.streamUrl) {
           if (data.isLocal) {
             nextTrack.isCached = true;
             if (data.cachedId) nextTrack._cachedId = data.cachedId;
@@ -1653,9 +1672,6 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
                 ts: Date.now()
               });
             }
-            if (!state.currentTrack || !isSameTrack(state.currentTrack, nextTrack)) {
-              warmUpNextAudioBuffer(data.streamUrl, nextTrack, curQuality);
-            }
           }
           return data;
         }
@@ -1671,21 +1687,107 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     if (inflightKey) {
       streamInfoClientInflight.set(inflightKey, { promise: runPromise, controller: ctrl });
     }
-    await runPromise;
+    return runPromise;
   }
 
-  function prefetchUpcomingQueueStreams() {
-    if (!state.queue || state.queueIndex < 0) return;
-    pruneRamPrefetchForQueue();
-    preloadNextTrackStream();
-    const secondIdx = getSmartPeekNextIndex(2);
-    const secondNext = (secondIdx >= 0 && secondIdx < state.queue.length) ? state.queue[secondIdx] : null;
-    if (secondNext && !secondNext._preloadedStreamUrl && secondNext.platform !== 'local' && !isStaticTikTokTrack(secondNext)) {
-      if (typeof enqueueStreamPrefetch === 'function') {
-        enqueueStreamPrefetch(secondNext);
+  const upcomingQueueAudio = new Map();
+
+  function upcomingAudioKey(track, quality) {
+    return JSON.stringify([track.id, track.url, track.path, track.manualSoundCloud, track.manualYouTube,
+      quality, localStorage.getItem('swayin_library_streaming') === '1']);
+  }
+
+  function isUpcomingAudioFresh(entry, minFreshMs = 0) {
+    const data = entry.data;
+    return !data?.streamUrl || data.isLocal || data.streamUrl.startsWith('blob:') ||
+      isPreparedStreamFresh({ _preloadedAt: data.preparedAt || entry.startedAt, _preloadedRawStreamUrl: data.rawStreamUrl }, minFreshMs);
+  }
+
+  function queuePreparationCandidates() {
+    if (!state.queue || state.queueIndex < 0) return [];
+    const first = state.queue[getSmartPeekNextIndex(1)];
+    const eligible = first && isShuffleEligibleIndex(state.queue.indexOf(first), state.queue) && !isSameTrack(first, state.currentTrack);
+    const allowWrap = state.isShuffle || !(state.isRadioQueue || state.myWaveActive || autoplayEnabled());
+    const firstIdx = eligible ? state.queue.indexOf(first) : getNextFallbackIndex(state.currentTrack, state.queueIndex, allowWrap);
+    if (firstIdx < 0) return [];
+    const track = state.queue[firstIdx];
+    return [track, state.queue[getNextFallbackIndex(track, firstIdx, allowWrap)]].filter(Boolean);
+  }
+
+  function pruneUpcomingQueueAudio(candidates = [], minFreshMs = 0) {
+    const quality = localStorage.getItem('swayin_audio_quality') || 'medium';
+    for (const [track, entry] of upcomingQueueAudio) {
+      if (!candidates.includes(track) || entry.key !== upcomingAudioKey(track, quality) ||
+          !isUpcomingAudioFresh(entry, minFreshMs) || entry.prepared?.audio.error ||
+          (entry.failed && Date.now() - entry.startedAt >= 30000)) {
+        upcomingQueueAudio.delete(track);
+        entry.controller.abort();
       }
     }
   }
+
+  function getReadyQueueAudio(track) {
+    const entry = upcomingQueueAudio.get(track);
+    const quality = localStorage.getItem('swayin_audio_quality') || 'medium';
+    const audio = entry?.prepared?.audio;
+    if (!audio || entry.controller.signal.aborted || entry.key !== upcomingAudioKey(track, quality) ||
+        audio.error || audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA || !isUpcomingAudioFresh(entry)) return null;
+    return entry;
+  }
+
+  async function prepareUpcomingQueueTrack(track, minFreshMs, quality) {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const entry = { controller, key: upcomingAudioKey(track, quality), startedAt: Date.now() };
+    upcomingQueueAudio.set(track, entry);
+    try {
+      entry.data = await preloadNextTrackStream(minFreshMs, track, controller);
+      signal.throwIfAborted();
+      if (!entry.data?.success || !entry.data.streamUrl) {
+        entry.failed = true;
+        return;
+      }
+      const { streamUrl, isHls } = entry.data;
+      try {
+        entry.prepared = await prepareTrackAudio(streamUrl, Boolean(isHls), signal);
+      } catch (error) {
+        if (signal.aborted || entry.data.isLocal || isHls) throw error;
+        const blobUrl = await warmUpNextAudioBuffer(streamUrl, track, quality, signal);
+        if (!blobUrl) throw error;
+        entry.data.streamUrl = blobUrl;
+        entry.prepared = await prepareTrackAudio(blobUrl, false, signal);
+      }
+    } catch (_) {
+      entry.failed = true;
+    }
+  }
+
+  function prefetchUpcomingQueueStreams(minFreshMs = 0) {
+    const candidates = queuePreparationCandidates();
+    pruneUpcomingQueueAudio(candidates, minFreshMs);
+    pruneRamPrefetchForQueue();
+    const quality = localStorage.getItem('swayin_audio_quality') || 'medium';
+    for (const track of candidates) {
+      if (!upcomingQueueAudio.has(track) && state._pendingTrackSwitch?.track !== track) {
+        prepareUpcomingQueueTrack(track, minFreshMs, quality);
+      }
+    }
+  }
+
+  function refreshUpcomingQueueAudio() {
+    const tracks = new Set([...upcomingQueueAudio.keys(), ...queuePreparationCandidates()]);
+    pruneUpcomingQueueAudio();
+    for (const track of tracks) {
+      evictRamPrefetchEntry(getAudioCacheKey(track));
+      delete track._preloadedStreamUrl;
+      delete track._preloadedStreamQuality;
+      delete track._preloadedRawStreamUrl;
+      delete track._preloadedSourceMeta;
+      delete track._preloadedAt;
+    }
+    if (state.isPlaying) prefetchUpcomingQueueStreams();
+  }
+  window.refreshUpcomingQueueAudio = refreshUpcomingQueueAudio;
 
   var cfTailAudio = null;
   var cfTailTimer = null;
@@ -2118,6 +2220,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         .catch(() => {});
     }
 
+    pruneUpcomingQueueAudio(queuePreparationCandidates());
     pruneRamPrefetchForQueue();
     if (window._lyricsLoadDebounceTimer) {
       clearTimeout(window._lyricsLoadDebounceTimer);
@@ -2139,7 +2242,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     return currentToken;
   }
 
-  async function playTrack(track, queueList = null, startIndex = -1, context = null, next = null) {
+  async function playTrack(track, queueList = null, startIndex = -1, context = null, next = null, beforePreparedPlayback = null) {
     if (!track || !el.nativeAudio) return;
     if (syncState && syncState.active) {
       const overlay = document.getElementById('sync-mode-overlay');
@@ -2153,7 +2256,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const outgoingAudio = el.nativeAudio;
     const retainCurrent = Boolean(state.currentTrack && !outgoingAudio.ended && outgoingAudio.getAttribute('src') &&
       (outgoingAudio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || !outgoingAudio.paused));
-    const stageIncoming = retainCurrent || Boolean(next);
+    const stageIncoming = retainCurrent || Boolean(next) || Boolean(beforePreparedPlayback);
+    const ready = next?.ready;
     const naturalEnding = state._isNaturalEnding;
     const backNavigation = navigatingBack;
     const shouldCrossfade = crossfadeFadeInPending;
@@ -2238,6 +2342,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
     prioritizeTrackStream(track);
     const commitSelection = prepared => {
+      beforePreparedPlayback?.();
       if (next) {
         queueList = state.queue;
         startIndex = queueList.indexOf(track);
@@ -2261,11 +2366,10 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     let failureStage = 'resolve';
     try {
       if (!stageIncoming) commitSelection(null);
-      if (!hasManualRecording(track) && ((track.isCached && (track.id || track.title)) || isStaticTikTokTrack(track) || (track.id && cachedTrackIds.has(cleanTrackId(track.id))))) {
+      if (!ready && track.platform !== 'local' && getLocalPlaybackSource(track)) {
         track.isCached = true;
         repairTikTokTrack(track);
-        const clean = cleanTrackId(track._cachedId || track.resolvedYtId || track.id || '');
-        const localStreamUrl = `http://127.0.0.1:${state.serverPort}/api/local-track?id=${encodeURIComponent(clean)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}`;
+        const localStreamUrl = getLocalPlaybackSource(track);
         try {
           const prepared = stageIncoming ? await prepareSource(localStreamUrl, false) : null;
           if (!stillSelected()) return;
@@ -2280,8 +2384,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         }
       }
 
-      if (track.platform === 'local') {
-        const streamUrl = track.url || (track.path ? (track.path.startsWith('file:') ? track.path : 'file://' + encodeURI(track.path)) : `http://127.0.0.1:${state.serverPort}/api/library-file?id=${encodeURIComponent(track.id)}`);
+      if (!ready && track.platform === 'local') {
+        const streamUrl = getLocalPlaybackSource(track);
         failureStage = 'media';
         const prepared = stageIncoming ? await prepareSource(streamUrl, false) : null;
         if (!stillSelected()) return;
@@ -2289,7 +2393,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         return true;
       }
 
-      if (!failedCachedSource && track._preloadedStreamUrl && !(track._errorRetryStage > 0)) {
+      if (!ready && !failedCachedSource && track._preloadedStreamUrl && !(track._errorRetryStage > 0)) {
         const preloadedUrl = track._preloadedStreamUrl;
         const isHls = preloadedUrl.includes('.m3u8');
         try {
@@ -2323,12 +2427,12 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const timeout = next?.hasAlternative ? '&timeout=6' : '';
       const streamInfoUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?${manualSourceParams(track)}url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${platform}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${isSwayinStream}${foreground}${timeout}${failedCachedSource ? '&skipCache=1' : ''}${failedPreparedSource ? '&bust=' + Date.now() : ''}`;
 
-      let data = null;
+      let data = ready?.data || null;
       const inflightKey = getStreamInflightKey(track, selectedQuality);
       const inflightEntry = !failedCachedSource && !failedPreparedSource && inflightKey
         ? streamInfoClientInflight.get(inflightKey) : null;
       const prefetch = inflightEntry?.controller?.signal?.aborted ? null : inflightEntry?.promise;
-      if (prefetch) {
+      if (!data && prefetch) {
         let onAbortWait = null;
         let capTimer = null;
         const waited = await Promise.race([
@@ -2388,8 +2492,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       }
 
       failureStage = 'media';
-      let prepared = null;
-      if (stageIncoming) {
+      let prepared = ready?.prepared || null;
+      if (stageIncoming && !prepared) {
         try {
           prepared = await prepareSource(data.streamUrl, Boolean(data.isHls));
         } catch (error) {
@@ -2411,7 +2515,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       if (data && data.rawStreamUrl) {
         track._lastRawStreamUrl = data.rawStreamUrl;
       }
-      if (data && data.isLocal) {
+      if (data?.isLocal && track.platform !== 'local') {
         track.isCached = true;
         if (track.id) cachedTrackIds.add(cleanTrackId(track.id));
         if (data.cachedId) cachedTrackIds.add(cleanTrackId(data.cachedId));
@@ -2686,6 +2790,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
   function stopAndResetPlayback() {
     cancelPendingTrackSwitch();
+    pruneUpcomingQueueAudio();
     state.loadToken = (state.loadToken || 0) + 1;
     if (state.currentAbortController) {
       try { state.currentAbortController.abort(); } catch (_) {}
@@ -3340,7 +3445,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const cid = getShuffleTrackId(state.queue[targetIdx], targetIdx);
       if (cid) state._shufflePlayedIds.add(cid);
     }
-    startNextQueueTrack(targetIdx);
+    startNextQueueTrack(targetIdx, false);
     showToast('Autoplay: similar tracks');
     return true;
   }
@@ -3934,6 +4039,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     if (!enabled) {
       state._shuffleOrder = [];
       state._shuffleOrderPos = -1;
+      prefetchUpcomingQueueStreams();
       return;
     }
     state._shufflePlayedIndices.clear();
@@ -4033,34 +4139,54 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     return state.queueIndex + offset;
   }
 
-  function getNextFallbackIndex(track, index) {
+  function getNextFallbackIndex(track, index, allowWrap = true) {
     const queue = state.queue;
     const positions = queue.map((_, i) => i);
     const candidates = state.isShuffle
       ? [...(state._shuffleOrder?.slice(state._shuffleOrderPos + 1) || []), ...positions]
-      : [...positions.slice(index + 1), ...positions.slice(0, index)];
+      : [...positions.slice(index + 1), ...(allowWrap ? positions.slice(0, index) : [])];
     return [findNextUserQueuedIndex(index), ...candidates].find(i =>
-      i !== index && i !== state.queueIndex && isShuffleEligibleIndex(i, queue) &&
+      i !== index && i !== state.queueIndex && (allowWrap || i > state.queueIndex) && isShuffleEligibleIndex(i, queue) &&
       !isSameTrack(queue[i], track) && !isSameTrack(queue[i], state.currentTrack)
     ) ?? -1;
   }
 
-  async function startNextQueueTrack(index) {
-    const queue = state.queue;
+  async function playNextCandidate(queue, index, context, hasAlternative, ready = getReadyQueueAudio(queue[index])) {
     const track = queue[index];
+    if (ready) upcomingQueueAudio.delete(track);
+    try {
+      return await playTrack(track, queue, index, context, { hasAlternative, ready });
+    } finally {
+      ready?.controller.abort();
+    }
+  }
+
+  async function startNextQueueTrack(index, allowWrap = true) {
+    const queue = state.queue;
+    let track = queue[index];
     if (!track) return;
-    const fallback = queue[getNextFallbackIndex(track, index)];
+    let ready = getReadyQueueAudio(track);
+    if (!ready) {
+      const nextIndex = getNextFallbackIndex(track, index, allowWrap);
+      const nextTrack = queue[nextIndex];
+      ready = nextTrack ? getReadyQueueAudio(nextTrack) : null;
+      if (ready) {
+        track = nextTrack;
+        index = nextIndex;
+      }
+    }
+    const fallback = queue[getNextFallbackIndex(track, index, allowWrap)];
     const context = state.currentTrackContext;
-    const started = await playTrack(track, queue, index, context, { hasAlternative: Boolean(fallback) });
+    const started = await playNextCandidate(queue, index, context, Boolean(fallback), ready);
     if (started === false && fallback) {
       const activeQueue = state.queue;
       let fallbackIndex = activeQueue.indexOf(fallback);
       if (!isShuffleEligibleIndex(fallbackIndex, activeQueue)) {
         const failedIndex = activeQueue.indexOf(track);
-        fallbackIndex = getNextFallbackIndex(track, failedIndex >= 0 ? failedIndex : state.queueIndex);
+        fallbackIndex = getNextFallbackIndex(track, failedIndex >= 0 ? failedIndex : state.queueIndex, allowWrap);
       }
       if (fallbackIndex >= 0) {
-        await playTrack(activeQueue[fallbackIndex], activeQueue, fallbackIndex, context, { hasAlternative: false });
+        await playNextCandidate(activeQueue, fallbackIndex, context, false);
       } else {
         showToast(t('No next track is available'), 'error');
       }
@@ -4618,7 +4744,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
       if (state.isPlaying && dur > 0 && cur >= Math.max(0, dur - 15) && !state._autoplayNearEndChecked) {
         state._autoplayNearEndChecked = true;
-        if (!state.isRepeat) preloadNextTrackStream(15000);
+        if (!state.isRepeat) prefetchUpcomingQueueStreams(15000);
         maybePrepareAutoplay();
       }
 
@@ -5060,6 +5186,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
     if (removedCurrent) {
       stopAndResetPlayback();
+    } else {
+      prefetchUpcomingQueueStreams();
     }
     updateQueueBadge();
     if (typeof window.refreshQueuePanel === 'function') {
@@ -5196,6 +5324,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
               }
             }
           }
+          prefetchUpcomingQueueStreams();
           renderQueueView();
           if (typeof window.refreshQueuePanel === 'function') window.refreshQueuePanel();
         });
@@ -6164,13 +6293,16 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     playWaveTracks(myWaveCurrentTracks);
   }
 
-  function playWaveTracks(tracks) {
+  function playWaveTracks(tracks, prepare = false) {
     if (!tracks?.length) return;
-    state.tunedVibe = null;
-    state.isRadioQueue = true;
-    state.myWaveActive = true;
+    const setWavePlayback = () => {
+      state.tunedVibe = null;
+      state.isRadioQueue = true;
+      state.myWaveActive = true;
+    };
+    if (!prepare) setWavePlayback();
     const startIdx = currentWaveFocusedIndex >= 0 && currentWaveFocusedIndex < tracks.length ? currentWaveFocusedIndex : 0;
-    playTrack(tracks[startIdx], [...tracks], startIdx);
+    return playTrack(tracks[startIdx], [...tracks], startIdx, null, null, prepare ? setWavePlayback : null);
   }
 
   var btnPlayMyWave = document.getElementById('btn-play-my-wave');
@@ -6448,6 +6580,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
           signature = '';
           render(false);
         }
+        prefetchUpcomingQueueStreams();
       });
     }
 
