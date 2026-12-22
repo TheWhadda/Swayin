@@ -2651,6 +2651,8 @@ window.updateLyricsBadge = updateLyricsBadge;
   var BUILTIN_UI_DICT = {
     ru: {
       'Loading next track': 'Загружаем следующий трек',
+      'Loading mix': 'Загружаем микс',
+      'Could not start mix': 'Не удалось запустить микс',
       'Track was removed from the queue': 'Трек удалён из очереди',
       'No next track is available': 'Нет доступного следующего трека',
       'My vibe': 'Моя волна',
@@ -3022,6 +3024,8 @@ window.updateLyricsBadge = updateLyricsBadge;
     },
     uk: {
       'Loading next track': 'Завантажуємо наступний трек',
+      'Loading mix': 'Завантажуємо мікс',
+      'Could not start mix': 'Не вдалося запустити мікс',
       'Track was removed from the queue': 'Трек видалено з черги',
       'No next track is available': 'Немає доступного наступного треку',
       'My vibe': 'Моя хвиля',

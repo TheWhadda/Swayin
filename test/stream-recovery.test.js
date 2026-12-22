@@ -70,11 +70,15 @@ function handoffPlayer(fetch) {
   ]) ctx[name] = () => {};
   ctx.manualSourceParams = () => '';
   ctx.t = value => value;
+  ctx.getSmartPeekNextIndex = offset => state.queueIndex + offset;
+  ctx.preloadNextTrackStream = async (_, track = state.queue[state.queueIndex + 1]) =>
+    ({ success: true, streamUrl: track.url });
   function section(start, end) {
     return audio.slice(audio.indexOf(start), audio.indexOf(end, audio.indexOf(start)));
   }
   vm.runInNewContext(section('var initialLoadWatchdogTimer', 'function clearPlaybackLoadingUI(') +
     section('function isPreparedStreamFresh(', 'async function preloadNextTrackStream(') +
+    section('const upcomingQueueAudio', 'var cfTailAudio') +
     section('function commitTrackSelection(', 'function pauseSmooth(') +
     section('function findNextUserQueuedIndex(', 'function hasRemainingSequentialTracks(') +
     section('function isShuffleEligibleIndex(', 'function pickWeightedShuffleCandidate(') +
@@ -86,6 +90,51 @@ function handoffPlayer(fetch) {
 const readyStream = { success: true, streamUrl: 'http://127.0.0.1:38472/new' };
 const newTrack = { id: 'new', title: 'New', thumbnail: 'fixture', platform: 'youtube' };
 const flush = () => new Promise(setImmediate);
+
+for (const firstReady of [false, true]) {
+  test(`Next uses the first buffered queue track when the first is ${firstReady ? 'ready' : 'still loading'}`, async () => {
+    const player = handoffPlayer(() => assert.fail('A prepared track must not request the source again'));
+    const first = { ...newTrack, id: 'first', url: proxy + '-first' };
+    const second = { ...newTrack, id: 'second', url: proxy + '-second' };
+    player.state.queue.push(first, second, { ...newTrack, id: 'third', url: proxy + '-third' });
+    player.ctx.prefetchUpcomingQueueStreams();
+    await flush();
+    const staged = player.audioElements.slice(1);
+    assert.deepEqual(staged.map(audio => audio.src), [first.url, second.url]);
+    assert.equal(player.oldAudio.paused, false);
+    for (const element of firstReady ? staged : staged.slice(1)) {
+      element.readyState = 3;
+      element.dispatchEvent(new Event('canplay'));
+    }
+    await flush();
+    player.ctx.playNext();
+    assert.equal(player.state.currentTrack, firstReady ? first : second);
+    assert.equal(player.ctx.el.nativeAudio, firstReady ? staged[0] : staged[1]);
+  });
+}
+
+test('upcoming preparation drops a removed track and replaces it with the next candidate', async () => {
+  const player = handoffPlayer(() => assert.fail('Preparation uses the fixture sources'));
+  const first = { ...newTrack, id: 'first', url: proxy + '-first' };
+  const removed = { ...newTrack, id: 'removed', url: proxy + '-removed' };
+  const third = { ...newTrack, id: 'third', url: proxy + '-third' };
+  player.state.queue.push(first, removed, third);
+  player.ctx.prefetchUpcomingQueueStreams();
+  await flush();
+  const [firstAudio, removedAudio] = player.audioElements.slice(1);
+  player.state.queue = [player.old, first, third];
+  player.ctx.prefetchUpcomingQueueStreams();
+  await flush();
+  assert.equal(firstAudio.src, first.url);
+  const activeSources = player.audioElements.slice(1).map(audio => audio.src).filter(Boolean);
+  assert.deepEqual(activeSources.sort(), [first.url, third.url].sort());
+  assert.notEqual(removedAudio.src, removed.url);
+  for (const incoming of player.audioElements.slice(1)) {
+    incoming.readyState = 3;
+    incoming.dispatchEvent(new Event('canplay'));
+  }
+  player.ctx.pruneUpcomingQueueAudio();
+});
 
 test('a stream lookup failure leaves the outgoing track playing and preserves its queue and position', async () => {
   const request = Promise.withResolvers();
@@ -439,7 +488,7 @@ test('manual SoundCloud uses the full permalink and bypasses a same-title cached
 });
 
 test('manual picks never reuse an automatic lookup or its buffered audio',()=>{
-  const ctx={window:{addEventListener(){}},getTrackStatId:track=>track.id};
+  const ctx={window:{addEventListener(){}},localStorage:{getItem:()=>null},getTrackStatId:track=>track.id};
   vm.runInNewContext(audio.slice(audio.indexOf('var ramPrefetchCache'),audio.indexOf('async function preloadNextTrackStream')),ctx);
   const track={id:'123',platform:'soundcloud',manualSoundCloud:true};
   ctx.ramPrefetchCache.set('123',{blobUrl:'blob:automatic'});
@@ -451,8 +500,9 @@ test('next-track preparation refreshes an expired URL and keeps fresh streams', 
   const track = {id,platform:'youtube',_preloadedStreamUrl:proxy,
     _preloadedStreamQuality:'medium',_preloadedAt:Date.now()-180001};
   const requests = [];
-  const ctx = {state:{queue:[{},track],queueIndex:0,serverPort:38472},
+  const ctx = {window:{}, state:{queue:[{},track],queueIndex:0,serverPort:38472}, cachedTrackIds:new Set(),
     getSmartPeekNextIndex:()=>1,isStaticTikTokTrack:()=>false,AbortController,URL,
+    hasManualRecording:()=>false,cleanTrackId:String,
     localStorage:{getItem:()=>null},getRamPrefetchedEntry:()=>null,getAudioCacheKey:()=>id,
     manualSourceParams:()=>'',putRamPrefetchEntry(){},warmUpNextAudioBuffer(){},
     fetch:async (url,options)=>{

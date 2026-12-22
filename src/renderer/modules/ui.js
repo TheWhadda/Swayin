@@ -6446,6 +6446,7 @@ function bindCoverHoldZoom(wrapEl) {
       const next = !btnSwayinLibraryStreaming.classList.contains('active');
       btnSwayinLibraryStreaming.classList.toggle('active', next);
       localStorage.setItem('swayin_library_streaming', next ? '1' : '0');
+      window.refreshUpcomingQueueAudio?.();
     });
   }
 
@@ -6471,14 +6472,17 @@ function bindCoverHoldZoom(wrapEl) {
     el.btnShuffle?.classList.toggle('active', enabled);
   }
 
-  function playCollectionTracks(tracks, context, forceShuffle = false) {
+  function playCollectionTracks(tracks, context, forceShuffle = false, prepare = false) {
     if (forceShuffle && !state.isShuffle) setShuffleMode(true);
     // The audio engine shuffles indices. Keep the queue in its original order.
     const first = state.isShuffle && typeof window.smartShuffleList === 'function'
       ? window.smartShuffleList(tracks)[0] : tracks[0];
-    state.isRadioQueue = false;
-    state.queueHistory = [];
-    playTrack(first, tracks, tracks.indexOf(first), context);
+    const resetCollectionPlayback = () => {
+      state.isRadioQueue = false;
+      state.queueHistory = [];
+    };
+    if (!prepare) resetCollectionPlayback();
+    return playTrack(first, tracks, tracks.indexOf(first), context, null, prepare ? resetCollectionPlayback : null);
   }
   window.playCollectionTracks = playCollectionTracks;
 
