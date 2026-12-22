@@ -160,6 +160,41 @@ for (const [exactLookupFails, description] of [
   }
 });
 
+test('a foreground playback request does not wait behind a stalled prefetch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const id = 'abcdefghijk';
+  const streamUrl = 'https://example.org/studio';
+  const pendingPrefetch = Promise.withResolvers();
+  const ctx = {
+    ...fixture(), require, ACTIVE_PORT: 38472, normalizeSoundCloudUrl: x => x, boundMap() {},
+    streamUrlCache: new Map(), streamInfoInflight: new Map([[id + '_medium', pendingPrefetch.promise]]),
+    scStreamMetaByUrl: new Map(), sourceCycleState: new Map(), findDownloadedFile: async () => null,
+    saveTrackSource() {}, getVr: async () => streamUrl, clearTimeout, setTimeout
+  };
+  vm.runInNewContext(section('function isStrictYtVideoId(', 'function isStreamCacheExpired(') +
+    section('async function handleStreamInfo(', 'function upgradeArtworkUrl'), ctx);
+  let result;
+  const res = Object.assign(new EventEmitter(), {
+    writeHead() {},
+    end(data) {
+      this.writableEnded = true;
+      this.emit('finish');
+      result = JSON.parse(data);
+    }
+  });
+  const request = ctx.handleStreamInfo({ url: '/api/stream-info?platform=youtube&foreground=1' },
+    res, '', id, 'youtube', 'Song', 'Artist');
+  try {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(1000);
+    await new Promise(setImmediate);
+    assert.equal(result?.rawStreamUrl, streamUrl);
+  } finally {
+    pendingPrefetch.resolve(null);
+    await request;
+  }
+});
+
 test('Windows extractor keeps the system Path when launching the audio tool', async () => {
   const {StringDecoder} = require('node:string_decoder');
   let childEnv;

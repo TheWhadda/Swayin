@@ -20,22 +20,34 @@ var initialLoadWatchdogTimer = null;
 var initialLoadWatchdogToken = -1;
 var standbyTrackAudio = null;
 
+function updateNextTrackStatus(track = null) {
+  if (el.nextTrackStatus) {
+    const loading = track ? t('Loading next track') : '';
+    el.nextTrackStatus.textContent = track?.title ? `${loading} · ${track.title}` : loading;
+  }
+  for (const button of [el.btnNext, el.btnTvkNext]) {
+    if (track) button?.setAttribute('aria-busy', 'true');
+    else button?.removeAttribute('aria-busy');
+  }
+}
+
 function cancelPendingTrackSwitch() {
   const pending = state._pendingTrackSwitch;
   state._pendingTrackSwitch = null;
   state._queueSwitch = null;
   if (pending && pending.track === state.sourceEdit?.replacement) state.sourceEdit = null;
+  if (pending?.next) updateNextTrackStatus();
   if (pending) pending.abort();
 }
 
-function prepareTrackAudio(streamUrl, isHls, signal) {
+function prepareTrackAudio(streamUrl, isHls, signal, timeoutMs = 8000) {
   const audio = standbyTrackAudio || new Audio();
   standbyTrackAudio = null;
   audio.crossOrigin = 'anonymous';
   audio.preload = 'auto';
   return new Promise((resolve, reject) => {
     let hls = null;
-    const timer = setTimeout(() => fail(new Error('Audio did not become ready in time')), 8000);
+    const timer = setTimeout(() => fail(new Error('Audio did not become ready in time')), timeoutMs);
     const cleanup = () => {
       clearTimeout(timer);
       audio.removeEventListener('canplay', ready);
@@ -2127,7 +2139,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     return currentToken;
   }
 
-  async function playTrack(track, queueList = null, startIndex = -1, context = null) {
+  async function playTrack(track, queueList = null, startIndex = -1, context = null, next = null) {
     if (!track || !el.nativeAudio) return;
     if (syncState && syncState.active) {
       const overlay = document.getElementById('sync-mode-overlay');
@@ -2141,6 +2153,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const outgoingAudio = el.nativeAudio;
     const retainCurrent = Boolean(state.currentTrack && !outgoingAudio.ended && outgoingAudio.getAttribute('src') &&
       (outgoingAudio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || !outgoingAudio.paused));
+    const stageIncoming = retainCurrent || Boolean(next);
     const naturalEnding = state._isNaturalEnding;
     const backNavigation = navigatingBack;
     const shouldCrossfade = crossfadeFadeInPending;
@@ -2148,7 +2161,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const fetchController = new AbortController();
     const signal = fetchController.signal;
     fetchController.track = track;
+    fetchController.next = next;
     state._pendingTrackSwitch = fetchController;
+    if (next) updateNextTrackStatus(track);
     if (queueList === state.queue && startIndex >= 0) {
       state._queueSwitch = { queue: queueList, index: startIndex, from: state.currentTrack };
     }
@@ -2157,10 +2172,12 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const fetchAbortTimeout = setTimeout(() => {
       didTimeoutAbort = true;
       fetchController.abort();
-    }, 22000);
+    }, next?.hasAlternative ? 9000 : 22000);
+    const prepareSource = (url, isHls) => prepareTrackAudio(url, isHls, signal, next?.hasAlternative ? 3000 : 8000);
     const stillSelected = () => {
       if (state._pendingTrackSwitch !== fetchController || currentToken !== state.loadToken) return false;
       signal.throwIfAborted();
+      if (next && !state.queue.includes(track)) throw new Error(t('Track was removed from the queue'));
       return true;
     };
 
@@ -2221,13 +2238,17 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
     prioritizeTrackStream(track);
     const commitSelection = prepared => {
+      if (next) {
+        queueList = state.queue;
+        startIndex = queueList.indexOf(track);
+      }
       currentToken = commitTrackSelection(track, queueList, startIndex, context, {
         fetchController, outgoingAudio, naturalEnding, backNavigation, shouldCrossfade, prepared
       });
     };
 
     const startSource = (url, isHls, prepared) => {
-      if (retainCurrent && el.nativeAudio !== prepared.audio) commitSelection(prepared);
+      if (prepared && el.nativeAudio !== prepared.audio) commitSelection(prepared);
       const isRamBlob = url.startsWith('blob:');
       releaseActiveRamBlobIfStale(isRamBlob ? url : null);
       if (isRamBlob) activeRamBlobUrl = url;
@@ -2239,14 +2260,14 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     let failedPreparedSource = false;
     let failureStage = 'resolve';
     try {
-      if (!retainCurrent) commitSelection(null);
+      if (!stageIncoming) commitSelection(null);
       if (!hasManualRecording(track) && ((track.isCached && (track.id || track.title)) || isStaticTikTokTrack(track) || (track.id && cachedTrackIds.has(cleanTrackId(track.id))))) {
         track.isCached = true;
         repairTikTokTrack(track);
         const clean = cleanTrackId(track._cachedId || track.resolvedYtId || track.id || '');
         const localStreamUrl = `http://127.0.0.1:${state.serverPort}/api/local-track?id=${encodeURIComponent(clean)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}`;
         try {
-          const prepared = retainCurrent ? await prepareTrackAudio(localStreamUrl, false, signal) : null;
+          const prepared = stageIncoming ? await prepareSource(localStreamUrl, false) : null;
           if (!stillSelected()) return;
           if (el.trackLoadingOverlay) el.trackLoadingOverlay.classList.add('hidden');
           startSource(localStreamUrl, false, prepared);
@@ -2262,7 +2283,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       if (track.platform === 'local') {
         const streamUrl = track.url || (track.path ? (track.path.startsWith('file:') ? track.path : 'file://' + encodeURI(track.path)) : `http://127.0.0.1:${state.serverPort}/api/library-file?id=${encodeURIComponent(track.id)}`);
         failureStage = 'media';
-        const prepared = retainCurrent ? await prepareTrackAudio(streamUrl, false, signal) : null;
+        const prepared = stageIncoming ? await prepareSource(streamUrl, false) : null;
         if (!stillSelected()) return;
         startSource(streamUrl, false, prepared);
         return true;
@@ -2272,7 +2293,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         const preloadedUrl = track._preloadedStreamUrl;
         const isHls = preloadedUrl.includes('.m3u8');
         try {
-          const prepared = retainCurrent ? await prepareTrackAudio(preloadedUrl, isHls, signal) : null;
+          const prepared = stageIncoming ? await prepareSource(preloadedUrl, isHls) : null;
           if (!stillSelected()) return;
           if (track._preloadedRawStreamUrl) track._lastRawStreamUrl = track._preloadedRawStreamUrl;
           if (track._preloadedSourceMeta) track._sourceMeta = track._preloadedSourceMeta;
@@ -2298,21 +2319,25 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const qSearch = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + track.title));
       const isSwayinStream = localStorage.getItem('swayin_library_streaming') === '1' ? '&swayinStream=1' : '';
       const platform = encodeURIComponent(track.platform || state.platform || 'ytmusic');
-      const streamInfoUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?${manualSourceParams(track)}url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${platform}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${isSwayinStream}${failedCachedSource ? '&skipCache=1' : ''}${failedPreparedSource ? '&bust=' + Date.now() : ''}`;
+      const foreground = next ? '&foreground=1' : '';
+      const timeout = next?.hasAlternative ? '&timeout=6' : '';
+      const streamInfoUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?${manualSourceParams(track)}url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${platform}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${isSwayinStream}${foreground}${timeout}${failedCachedSource ? '&skipCache=1' : ''}${failedPreparedSource ? '&bust=' + Date.now() : ''}`;
 
       let data = null;
       const inflightKey = getStreamInflightKey(track, selectedQuality);
-      const inflightEntry = inflightKey ? streamInfoClientInflight.get(inflightKey) : null;
-      if (!failedCachedSource && !failedPreparedSource && inflightEntry && inflightEntry.promise && !inflightEntry.controller?.signal?.aborted) {
+      const inflightEntry = !failedCachedSource && !failedPreparedSource && inflightKey
+        ? streamInfoClientInflight.get(inflightKey) : null;
+      const prefetch = inflightEntry?.controller?.signal?.aborted ? null : inflightEntry?.promise;
+      if (prefetch) {
         let onAbortWait = null;
         let capTimer = null;
         const waited = await Promise.race([
-          inflightEntry.promise.catch(() => null),
+          prefetch.catch(() => null),
           new Promise((resolve) => {
             onAbortWait = () => resolve(null);
             if (signal.aborted) return resolve(null);
             signal.addEventListener('abort', onAbortWait, { once: true });
-            capTimer = setTimeout(() => resolve(null), 10000);
+            capTimer = setTimeout(() => resolve(null), next ? 600 : 10000);
           })
         ]);
         if (capTimer) clearTimeout(capTimer);
@@ -2323,14 +2348,14 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         }
       }
 
-      const fetchStreamInfoJson = async (url) => {
+      const fetchStreamInfoJson = async (url, requestSignal = signal) => {
         let res;
         try {
-          res = await fetch(url, { signal });
+          res = await fetch(url, { signal: requestSignal });
         } catch (fetchErr) {
-          if (fetchErr instanceof TypeError && !signal.aborted) {
+          if (fetchErr instanceof TypeError && !requestSignal.aborted) {
             await new Promise(r => setTimeout(r, 400));
-            res = await fetch(url, { signal });
+            res = await fetch(url, { signal: requestSignal });
           } else {
             throw fetchErr;
           }
@@ -2338,7 +2363,20 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         return await res.json();
       };
 
-      if (!data) data = await fetchStreamInfoJson(streamInfoUrl);
+      if (!data && next && prefetch) {
+        const foreground = new AbortController();
+        const request = fetchStreamInfoJson(streamInfoUrl, AbortSignal.any([signal, foreground.signal]));
+        try {
+          data = await Promise.race([
+            request,
+            prefetch.then(result => result?.success && result.streamUrl ? result : request, () => request)
+          ]);
+        } finally {
+          foreground.abort();
+        }
+      } else if (!data) {
+        data = await fetchStreamInfoJson(streamInfoUrl);
+      }
 
       if (!stillSelected()) return;
       if (!data || !data.success || !data.streamUrl) {
@@ -2351,15 +2389,15 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
       failureStage = 'media';
       let prepared = null;
-      if (retainCurrent) {
+      if (stageIncoming) {
         try {
-          prepared = await prepareTrackAudio(data.streamUrl, Boolean(data.isHls), signal);
+          prepared = await prepareSource(data.streamUrl, Boolean(data.isHls));
         } catch (error) {
           if (signal.aborted || !navigator.onLine) throw error;
           const options = data.isLocal ? '&skipCache=1' : '&forceYtDlp=1&allowCache=1';
           const recovery = await fetchStreamInfoJson(`${streamInfoUrl}${options}&bust=${Date.now()}`).catch(() => null);
           if (!recovery?.success || !recovery.streamUrl) throw error;
-          prepared = await prepareTrackAudio(recovery.streamUrl, Boolean(recovery.isHls), signal);
+          prepared = await prepareSource(recovery.streamUrl, Boolean(recovery.isHls));
           data = recovery;
         }
       }
@@ -2410,7 +2448,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         }
       }
 
-      if (retainCurrent) commitSelection(prepared);
+      if (prepared) commitSelection(prepared);
 
       if (!isStaticTikTokTrack(track) && data.resolvedId && /^[a-zA-Z0-9_-]{11}$/.test(data.resolvedId)) {
         const prevTrackId = track.id;
@@ -2444,7 +2482,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     } catch (err) {
       if (state._pendingTrackSwitch !== fetchController || currentToken !== state.loadToken) return;
       if (signal.aborted && !didTimeoutAbort) return;
-      if (!retainCurrent) {
+      if (!stageIncoming) {
         clearPlaybackLoadingUI(false);
         state.isPlaying = false;
         document.body.classList.remove('is-playing');
@@ -2452,11 +2490,14 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       if (state.sourceEdit?.replacement === track) state.sourceEdit = null;
       const reason = didTimeoutAbort ? 'Stream request timed out' : (err.message || 'Could not load audio stream');
       window.__swayinLogError?.('WARN', `Track startup failed [stage=${failureStage}, timeout=${didTimeoutAbort}]`);
-      showToast(retainCurrent ? `${track.title || 'Track'}: ${reason}` : reason, 'error');
+      if (!next?.hasAlternative) showToast(retainCurrent ? `${track.title || 'Track'}: ${reason}` : reason, 'error');
       return false;
     } finally {
       clearTimeout(fetchAbortTimeout);
-      if (state._pendingTrackSwitch === fetchController) state._pendingTrackSwitch = null;
+      if (state._pendingTrackSwitch === fetchController) {
+        state._pendingTrackSwitch = null;
+        if (next) updateNextTrackStatus();
+      }
       if (state.currentAbortController === fetchController) {
         state.currentAbortController = null;
       }
@@ -3299,7 +3340,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const cid = getShuffleTrackId(state.queue[targetIdx], targetIdx);
       if (cid) state._shufflePlayedIds.add(cid);
     }
-    playTrack(state.queue[targetIdx], state.queue, targetIdx, state.currentTrackContext);
+    startNextQueueTrack(targetIdx);
     showToast('Autoplay: similar tracks');
     return true;
   }
@@ -3917,7 +3958,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
   }
   window.onShuffleModeChanged = onShuffleModeChanged;
 
-  function advanceSmartShuffleOrder() {
+  function advanceSmartShuffleOrder(fromIndex = state.queueIndex) {
     ensureSmartShuffleState();
     const q = state.queue;
     if (!Array.isArray(q) || q.length === 0) return -1;
@@ -3926,12 +3967,12 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const curCid = getShuffleTrackId(q[state.queueIndex], state.queueIndex);
       if (curCid) state._shufflePlayedIds.add(curCid);
     }
-    if (state._shuffleOrder.length === 0 || state._shuffleOrderPos < 0 || state._shuffleOrder[state._shuffleOrderPos] !== state.queueIndex) {
-      const foundPos = state._shuffleOrder.lastIndexOf(state.queueIndex);
+    if (state._shuffleOrder.length === 0 || state._shuffleOrderPos < 0 || state._shuffleOrder[state._shuffleOrderPos] !== fromIndex) {
+      const foundPos = state._shuffleOrder.lastIndexOf(fromIndex);
       if (foundPos >= 0) {
         state._shuffleOrderPos = foundPos;
       } else {
-        state._shuffleOrder = state.queueIndex >= 0 ? [state.queueIndex] : [];
+        state._shuffleOrder = fromIndex >= 0 ? [fromIndex] : [];
         state._shuffleOrderPos = state._shuffleOrder.length - 1;
       }
     }
@@ -3940,7 +3981,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       for (let pos = state._shuffleOrderPos + 1; pos < state._shuffleOrder.length; pos++) {
         const candIdx = state._shuffleOrder[pos];
         if (!isShuffleEligibleIndex(candIdx, q)) continue;
-        if (q.length > 1 && candIdx === state.queueIndex) continue;
+        if (q.length > 1 && (candIdx === state.queueIndex || candIdx === fromIndex)) continue;
         state._shuffleOrderPos = pos;
         return candIdx;
       }
@@ -3954,7 +3995,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
     if (nextIdx < 0) {
       for (let i = 0; i < q.length; i++) {
-        if (isShuffleEligibleIndex(i, q)) {
+        if (i !== fromIndex && isShuffleEligibleIndex(i, q)) {
           nextIdx = i;
           state._shuffleOrder.push(i);
           state._shuffleOrderPos = state._shuffleOrder.length - 1;
@@ -3992,6 +4033,40 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     return state.queueIndex + offset;
   }
 
+  function getNextFallbackIndex(track, index) {
+    const queue = state.queue;
+    const positions = queue.map((_, i) => i);
+    const candidates = state.isShuffle
+      ? [...(state._shuffleOrder?.slice(state._shuffleOrderPos + 1) || []), ...positions]
+      : [...positions.slice(index + 1), ...positions.slice(0, index)];
+    return [findNextUserQueuedIndex(index), ...candidates].find(i =>
+      i !== index && i !== state.queueIndex && isShuffleEligibleIndex(i, queue) &&
+      !isSameTrack(queue[i], track) && !isSameTrack(queue[i], state.currentTrack)
+    ) ?? -1;
+  }
+
+  async function startNextQueueTrack(index) {
+    const queue = state.queue;
+    const track = queue[index];
+    if (!track) return;
+    const fallback = queue[getNextFallbackIndex(track, index)];
+    const context = state.currentTrackContext;
+    const started = await playTrack(track, queue, index, context, { hasAlternative: Boolean(fallback) });
+    if (started === false && fallback) {
+      const activeQueue = state.queue;
+      let fallbackIndex = activeQueue.indexOf(fallback);
+      if (!isShuffleEligibleIndex(fallbackIndex, activeQueue)) {
+        const failedIndex = activeQueue.indexOf(track);
+        fallbackIndex = getNextFallbackIndex(track, failedIndex >= 0 ? failedIndex : state.queueIndex);
+      }
+      if (fallbackIndex >= 0) {
+        await playTrack(activeQueue[fallbackIndex], activeQueue, fallbackIndex, context, { hasAlternative: false });
+      } else {
+        showToast(t('No next track is available'), 'error');
+      }
+    }
+  }
+
   var _isSkippingNext = false;
   async function playNext() {
     if (_isSkippingNext) return;
@@ -4002,7 +4077,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         try {
           await startAutoplay();
         } finally {
-          setTimeout(() => { _isSkippingNext = false; }, 320);
+          _isSkippingNext = false;
         }
       }
       return;
@@ -4012,9 +4087,10 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     try {
       if (!state._isNaturalEnding && state.myWaveActive && state.currentTrack) {
         const cur = (el.nativeAudio && typeof el.nativeAudio.currentTime === 'number') ? el.nativeAudio.currentTime : 0;
-        if (cur < 12 && typeof recordWaveSkip === 'function') {
+        const curId = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(state.currentTrack) : '') || state.currentTrack.id;
+        if (cur < 12 && typeof recordWaveSkip === 'function' && state._skipRecordedFor !== curId) {
           recordWaveSkip(state.currentTrack);
-          state._skipRecordedFor = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(state.currentTrack) : '') || state.currentTrack.id;
+          state._skipRecordedFor = curId;
         }
       }
 
@@ -4023,8 +4099,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         ? lastSwitch.index : state.queueIndex;
       const userQueuedIdx = findNextUserQueuedIndex(fromIndex);
       if (userQueuedIdx >= 0) {
-        const nextTrack = state.queue[userQueuedIdx];
-        playTrack(nextTrack, state.queue, userQueuedIdx, state.currentTrackContext);
+        startNextQueueTrack(userQueuedIdx);
         return;
       }
 
@@ -4086,13 +4161,13 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         }
         if (state.queue.length === 0) return;
         if (nextIdx < 0) {
-          nextIdx = advanceSmartShuffleOrder();
+          nextIdx = advanceSmartShuffleOrder(fromIndex);
           if (nextIdx < 0) return;
         }
         state._shufflePlayedIndices.add(nextIdx);
         const nextCid = getShuffleTrackId(state.queue[nextIdx], nextIdx);
         if (nextCid) state._shufflePlayedIds.add(nextCid);
-        playTrack(state.queue[nextIdx], state.queue, nextIdx, state.currentTrackContext);
+        startNextQueueTrack(nextIdx);
         return;
       }
 
@@ -4108,7 +4183,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
             nextIdx++;
           }
           if (nextIdx < state.queue.length) {
-            playTrack(state.queue[nextIdx], state.queue, nextIdx, state.currentTrackContext);
+            startNextQueueTrack(nextIdx);
             return;
           }
         }
@@ -4120,7 +4195,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
               nextIdx++;
             }
             if (nextIdx < state.queue.length) {
-              playTrack(state.queue[nextIdx], state.queue, nextIdx, state.currentTrackContext);
+              startNextQueueTrack(nextIdx);
               return;
             }
           }
@@ -4141,13 +4216,13 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         if (nextIdx >= state.queue.length) return;
       }
 
-      playTrack(state.queue[nextIdx], state.queue, nextIdx, state.currentTrackContext);
+      startNextQueueTrack(nextIdx);
 
       if (state.myWaveActive && nextIdx >= state.queue.length - 3 && typeof extendMyWaveQueue === 'function') {
         extendMyWaveQueue();
       }
     } finally {
-      setTimeout(() => { _isSkippingNext = false; }, 320);
+      _isSkippingNext = false;
     }
   }
 

@@ -496,6 +496,8 @@ state.homeDiscovery = safeJson(HOME_DISCOVERY_CACHE_KEY, null);
                           pauseIcon: document.getElementById('pause-icon'),
                           playbarSpinner: document.getElementById('playbar-spinner'),
                           btnNext: document.getElementById('btn-next'),
+                          btnTvkNext: document.getElementById('btn-tvk-next'),
+                          nextTrackStatus: document.getElementById('next-track-status'),
                           btnRepeat: document.getElementById('btn-repeat'),
 
                           timeCurrent: document.getElementById('time-current'),
