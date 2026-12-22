@@ -2650,6 +2650,9 @@ window.updateLyricsBadge = updateLyricsBadge;
 
   var BUILTIN_UI_DICT = {
     ru: {
+      'Loading next track': 'Загружаем следующий трек',
+      'Track was removed from the queue': 'Трек удалён из очереди',
+      'No next track is available': 'Нет доступного следующего трека',
       'My vibe': 'Моя волна',
       'Track selection': 'Подбор треков',
       'Balanced': 'Вперемешку',
@@ -3018,6 +3021,9 @@ window.updateLyricsBadge = updateLyricsBadge;
       'No-lyrics visualizer': 'Визуализатор без текста'
     },
     uk: {
+      'Loading next track': 'Завантажуємо наступний трек',
+      'Track was removed from the queue': 'Трек видалено з черги',
+      'No next track is available': 'Немає доступного наступного треку',
       'My vibe': 'Моя хвиля',
       'Track selection': 'Добір треків',
       'Balanced': 'Упереміш',

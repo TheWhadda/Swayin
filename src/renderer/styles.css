@@ -31943,3 +31943,55 @@ html body .favorites-heart-cover svg path {
   outline-offset: 2px;
 }
 #vibe-panel button:disabled { opacity: .6; cursor: progress; }
+
+#next-track-status:empty {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+}
+
+#playbar-artist:has(+ #next-track-status:not(:empty)) {
+  display: none;
+}
+
+.next-track-progress {
+  display: none;
+}
+
+:is(#btn-next, #btn-tvk-next)[aria-busy="true"] {
+  position: relative;
+}
+
+:is(#btn-next, #btn-tvk-next)[aria-busy="true"] > svg {
+  visibility: hidden;
+}
+
+:is(#btn-next, #btn-tvk-next)[aria-busy="true"] > .next-track-progress {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: block;
+  inline-size: 14px;
+  block-size: 14px;
+  appearance: none;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  background: none;
+  animation: next-track-spin .8s linear infinite;
+}
+
+.next-track-progress::-webkit-progress-bar {
+  display: none;
+}
+
+@keyframes next-track-spin {
+  to { rotate: 1turn; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(#btn-next, #btn-tvk-next)[aria-busy="true"] > .next-track-progress {
+    animation: none;
+  }
+}

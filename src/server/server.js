@@ -6366,7 +6366,8 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       : existingInflight?.promise;
     if (inflightProm) {
       if (existingInflight && typeof existingInflight.addWaiter === 'function') existingInflight.addWaiter();
-      const waitMs = Math.max(1000, Math.min(15000, deadlineAt - Date.now()));
+      const waitLimit = parsedUrl.query.foreground === '1' ? 1000 : 15000;
+      const waitMs = Math.max(1000, Math.min(waitLimit, deadlineAt - Date.now()));
       let waitTimer = null;
       const inflightUrl = await Promise.race([
         inflightProm.catch(() => null),
