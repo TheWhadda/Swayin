@@ -9,34 +9,332 @@ const audio = fs.readFileSync('src/renderer/modules/audio.js','utf8');
 const id = 'DJ2mptYERQ0';
 const proxy = 'http://127.0.0.1:38472/api/audio-proxy?url=fixture';
 
-test('switching tracks releases outgoing audio before stream lookup except during crossfade', async () => {
-  const start = audio.indexOf('async function playTrack(');
-  const end = audio.indexOf('sendStateToServer();', start);
-  const noop = () => {};
-  for (const crossfade of [false, true]) {
-    const calls = [];
-    const nativeAudio = {
-      src: proxy, paused: false, currentTime: 32,
-      pause() { this.paused = true; },
-      removeAttribute(key) { delete this[key]; },
-      load() { calls.push(this.src); }
-    };
-    const ctx = {
-      state: {currentTrack: {id: 'old'}, isPlaying: true}, el: {nativeAudio},
-      crossfadeFadeInPending: crossfade, syncState: null, hlsInstance: null,
-      localStorage: {getItem: noop}, navigatingBack: false, currentAlbumPlayRunId: 0,
-      repairTikTokTrack: noop, flushTrackStatsSession: noop, resetTrackStatsSession: noop,
-      getRamPrefetchedEntry: noop, applyTrackRenames: noop, prioritizeTrackStream: noop,
-      resetLevelWatcher: noop, pushPlayHistory: noop, initAudioContext: noop,
-      updatePlayPauseButton: noop, stopCrossfadeTail: () => calls.push('stop tail'),
-      audioEngine: {audioSettings: {echo: 20}, flushEffects: () => calls.push('flush')}
-    };
-    vm.runInNewContext(audio.slice(start, end) + '}', ctx);
-    await ctx.playTrack({id: 'next'});
-    assert.equal(nativeAudio.src, crossfade ? proxy : undefined);
-    assert.equal(nativeAudio.paused, !crossfade);
-    assert.deepEqual(calls, crossfade ? [] : ['stop tail', undefined, 'flush']);
+function handoffPlayer(fetch) {
+  const audioElements = [];
+  class Audio extends EventTarget {
+    constructor() {
+      super();
+      this.paused = true;
+      this.readyState = 0;
+      this.currentTime = 0;
+      audioElements.push(this);
+    }
+    getAttribute(key) { return this[key] || null; }
+    removeAttribute(key) { delete this[key]; }
+    replaceWith() {}
+    load() {}
+    pause() { this.paused = true; }
   }
+  const old = { id: 'old', title: 'Old', platform: 'youtube' };
+  const oldAudio = Object.assign(new Audio(), {
+    src: proxy, paused: false, readyState: 4, currentTime: 32, id: 'native-audio'
+  });
+  const errors = [];
+  const starts = [];
+  const state = {
+    currentTrack: old, isPlaying: true, serverPort: 38472, loadToken: 1,
+    queue: [old], queueIndex: 0, queueHistory: [0], history: [old], playlists: []
+  };
+  const ctx = {
+    AbortController, AbortSignal, Audio, HTMLMediaElement: { HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3 },
+    setTimeout, clearTimeout, fetch, window: {},
+    navigator: { onLine: true }, state, el: { nativeAudio: oldAudio, nextTrackStatus: { textContent: '' } },
+    syncState: null, audioEngine: null, hlsInstance: null, crossfadeFadeInPending: false,
+    navigatingBack: false, currentAlbumPlayRunId: 0, cachedTrackIds: new Set(),
+    streamInfoClientInflight: new Map(), ramPrefetchInflight: new Map(),
+    currentAudioOutputDeviceId: 'default',
+    localStorage: { getItem: () => null, setItem() {} },
+    document: { getElementById: () => null, body: { classList: { remove() {} } } },
+    showToast: message => errors.push(message),
+    isSameTrack: (left, right) => left?.id === right?.id,
+    getShuffleTrackId: track => track.id,
+    formatDuration: String, cleanTrackId: String,
+    startAudioElementSource(url, { prepared }) { starts.push({ url, prepared }); },
+    pauseSmooth() {
+      ctx.cancelPendingTrackSwitch();
+      oldAudio.pause();
+      state.isPlaying = false;
+    }
+  };
+  for (const name of [
+    'repairTikTokTrack', 'getRamPrefetchedEntry', 'stripYoutubeTopic', 'applyTrackRenames',
+    'prioritizeTrackStream', 'isTrackLocallyCached', 'hasManualRecording', 'isStaticTikTokTrack',
+    'getStreamInflightKey', 'getAudioCacheKey', 'flushTrackStatsSession', 'resetTrackStatsSession',
+    'resetLevelWatcher', 'pushPlayHistory', 'stopCrossfadeTail', 'initAudioContext',
+    'updatePlayPauseButton', 'sendStateToServer', 'resetAudioBufferUI', 'clearPlaybackStallTimer',
+    'emitPluginEvent', 'recordPlayedIndex', 'saveLastPlaybackState', 'recordSmartShuffleTrack',
+    'updateQueueBadge', 'updateHistoryBadge', 'updateNowPlayingUI', 'pruneRamPrefetchForQueue',
+    'releaseActiveRamBlobIfStale', 'bindPlaybackAudio', 'syncPlaybackMetadata', 'applyAudioSettings',
+    'playEditedSource', 'loadSyncedLyrics', 'autoplayEnabled', 'isTrackBlocked',
+    'isArtistBlocked'
+  ]) ctx[name] = () => {};
+  ctx.manualSourceParams = () => '';
+  ctx.t = value => value;
+  ctx.getSmartPeekNextIndex = offset => state.queueIndex + offset;
+  ctx.preloadNextTrackStream = async (_, track = state.queue[state.queueIndex + 1]) =>
+    ({ success: true, streamUrl: track.url });
+  function section(start, end) {
+    return audio.slice(audio.indexOf(start), audio.indexOf(end, audio.indexOf(start)));
+  }
+  vm.runInNewContext(section('var initialLoadWatchdogTimer', 'function clearPlaybackLoadingUI(') +
+    section('function isPreparedStreamFresh(', 'async function preloadNextTrackStream(') +
+    section('const upcomingQueueAudio', 'var cfTailAudio') +
+    section('function commitTrackSelection(', 'function pauseSmooth(') +
+    section('function findNextUserQueuedIndex(', 'function hasRemainingSequentialTracks(') +
+    section('function isShuffleEligibleIndex(', 'function pickWeightedShuffleCandidate(') +
+    section('function getNextFallbackIndex(', 'function playPrev(') +
+    section('function togglePlayPause(', "  window.addEventListener('keydown'"), ctx);
+  return { ctx, state, old, oldAudio, starts, errors, audioElements };
+}
+
+const readyStream = { success: true, streamUrl: 'http://127.0.0.1:38472/new' };
+const newTrack = { id: 'new', title: 'New', thumbnail: 'fixture', platform: 'youtube' };
+const flush = () => new Promise(setImmediate);
+
+for (const firstReady of [false, true]) {
+  test(`Next uses the first buffered queue track when the first is ${firstReady ? 'ready' : 'still loading'}`, async () => {
+    const player = handoffPlayer(() => assert.fail('A prepared track must not request the source again'));
+    const first = { ...newTrack, id: 'first', url: proxy + '-first' };
+    const second = { ...newTrack, id: 'second', url: proxy + '-second' };
+    player.state.queue.push(first, second, { ...newTrack, id: 'third', url: proxy + '-third' });
+    player.ctx.prefetchUpcomingQueueStreams();
+    await flush();
+    const staged = player.audioElements.slice(1);
+    assert.deepEqual(staged.map(audio => audio.src), [first.url, second.url]);
+    assert.equal(player.oldAudio.paused, false);
+    for (const element of firstReady ? staged : staged.slice(1)) {
+      element.readyState = 3;
+      element.dispatchEvent(new Event('canplay'));
+    }
+    await flush();
+    player.ctx.playNext();
+    assert.equal(player.state.currentTrack, firstReady ? first : second);
+    assert.equal(player.ctx.el.nativeAudio, firstReady ? staged[0] : staged[1]);
+  });
+}
+
+test('upcoming preparation drops a removed track and replaces it with the next candidate', async () => {
+  const player = handoffPlayer(() => assert.fail('Preparation uses the fixture sources'));
+  const first = { ...newTrack, id: 'first', url: proxy + '-first' };
+  const removed = { ...newTrack, id: 'removed', url: proxy + '-removed' };
+  const third = { ...newTrack, id: 'third', url: proxy + '-third' };
+  player.state.queue.push(first, removed, third);
+  player.ctx.prefetchUpcomingQueueStreams();
+  await flush();
+  const [firstAudio, removedAudio] = player.audioElements.slice(1);
+  player.state.queue = [player.old, first, third];
+  player.ctx.prefetchUpcomingQueueStreams();
+  await flush();
+  assert.equal(firstAudio.src, first.url);
+  const activeSources = player.audioElements.slice(1).map(audio => audio.src).filter(Boolean);
+  assert.deepEqual(activeSources.sort(), [first.url, third.url].sort());
+  assert.notEqual(removedAudio.src, removed.url);
+  for (const incoming of player.audioElements.slice(1)) {
+    incoming.readyState = 3;
+    incoming.dispatchEvent(new Event('canplay'));
+  }
+  player.ctx.pruneUpcomingQueueAudio();
+});
+
+test('a stream lookup failure leaves the outgoing track playing and preserves its queue and position', async () => {
+  const request = Promise.withResolvers();
+  const player = handoffPlayer(() => request.promise);
+  const next = { ...newTrack };
+  const result = player.ctx.playTrack(next, [next], 0);
+  assert.equal(player.state.currentTrack, player.old);
+  assert.equal(player.oldAudio.paused, false);
+  request.resolve({ json: async () => ({ success: false, error: 'Stream resolution timed out' }) });
+  await result;
+  assert.equal(player.state.currentTrack, player.old);
+  assert.deepEqual(player.state.queue, [player.old]);
+  assert.equal(player.oldAudio.src, proxy);
+  assert.equal(player.oldAudio.currentTime, 32);
+  assert.equal(player.oldAudio.paused, false);
+  assert.match(player.errors[0], /Stream resolution timed out/);
+  player.ctx.togglePlayPause();
+  assert.equal(player.oldAudio.paused, true);
+});
+
+test('a media error after stream lookup leaves the outgoing track playable', async () => {
+  const player = handoffPlayer(async url => ({
+    json: async () => url.includes('forceYtDlp=1') ? { success: false } : readyStream
+  }));
+  const result = player.ctx.playTrack({ ...newTrack });
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  assert.equal(incoming.src, readyStream.streamUrl);
+  incoming.error = { code: 4 };
+  incoming.dispatchEvent(new Event('error'));
+  await result;
+  assert.equal(player.ctx.el.nativeAudio, player.oldAudio);
+  assert.equal(player.oldAudio.paused, false);
+  assert.deepEqual(player.starts, []);
+  assert.match(player.errors[0], /media code 4/);
+});
+
+test('playback switches to the prepared audio element only after canplay', async () => {
+  const player = handoffPlayer(async () => ({ json: async () => readyStream }));
+  const next = { ...newTrack };
+  const result = player.ctx.playTrack(next, [next], 0);
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  assert.equal(player.state.currentTrack, player.old);
+  assert.equal(player.oldAudio.paused, false);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await result;
+  assert.equal(player.ctx.el.nativeAudio, incoming);
+  assert.equal(player.state.currentTrack, next);
+  assert.equal(player.state.queue[0], next);
+  assert.equal(player.oldAudio.paused, true);
+  assert.equal(player.starts[0].prepared.audio, incoming);
+  assert.deepEqual(player.errors, []);
+});
+
+test('pausing during a switch cancels the prepared track', async () => {
+  const player = handoffPlayer(async () => ({ json: async () => readyStream }));
+  const result = player.ctx.playTrack({ ...newTrack });
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  player.ctx.togglePlayPause();
+  incoming.dispatchEvent(new Event('canplay'));
+  await result;
+  assert.equal(player.state.currentTrack, player.old);
+  assert.equal(player.oldAudio.paused, true);
+  assert.deepEqual(player.starts, []);
+  assert.deepEqual(player.errors, []);
+});
+
+test('Next reports the pending track and tries another queued track after a failure', async () => {
+  const first = Promise.withResolvers();
+  const broken = { ...newTrack, id: 'broken', title: 'Broken' };
+  const playable = { ...newTrack };
+  const requests = [];
+  const player = handoffPlayer(url => {
+    const id = new URL(url).searchParams.get('id');
+    requests.push(id);
+    if (id === broken.id) return first.promise;
+    return Promise.resolve({ json: async () => readyStream });
+  });
+  player.state.queue.push(broken, playable);
+  player.ctx.playNext();
+  assert.match(player.ctx.el.nextTrackStatus.textContent, /Broken/);
+  assert.equal(player.state.currentTrack, player.old);
+  first.resolve({ json: async () => ({ success: false }) });
+  await flush();
+  assert.deepEqual(requests, ['broken', 'new']);
+  const incoming = player.audioElements.at(-1);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await flush();
+  assert.equal(player.state.currentTrack, playable);
+  assert.equal(player.state.queueIndex, 2);
+  assert.equal(player.ctx.el.nextTrackStatus.textContent, '');
+  assert.deepEqual(player.errors, []);
+});
+
+test('a second Next supersedes the pending track immediately and pause cancels the new attempt', async () => {
+  const pending = [];
+  const requests = [];
+  const player = handoffPlayer((url, { signal }) => {
+    requests.push(new URL(url).searchParams.get('id'));
+    const request = Promise.withResolvers();
+    pending.push(signal);
+    signal.addEventListener('abort', () => request.reject(signal.reason), { once: true });
+    return request.promise;
+  });
+  player.state.queue.push({ ...newTrack, id: 'waiting', title: 'Waiting' }, { ...newTrack });
+  player.ctx.playNext();
+  player.ctx.playNext();
+  assert.deepEqual(requests, ['waiting', 'new']);
+  assert.equal(pending[0].aborted, true);
+  assert.match(player.ctx.el.nextTrackStatus.textContent, /New/);
+  player.ctx.togglePlayPause();
+  assert.equal(pending[1].aborted, true);
+  await flush();
+  assert.equal(player.oldAudio.paused, true);
+  assert.equal(player.state.currentTrack, player.old);
+  assert.equal(player.ctx.el.nextTrackStatus.textContent, '');
+  assert.deepEqual(player.errors, []);
+});
+
+test('Next buffers after the last track has ended and prefers the next priority entry after a bad file', async () => {
+  const player = handoffPlayer(async () => ({ json: async () => readyStream }));
+  player.oldAudio.ended = true;
+  player.oldAudio.paused = true;
+  player.state.isPlaying = false;
+  const broken = { id: 'missing', url: 'file:///missing.mp3', platform: 'local', _playNext: true };
+  const priority = { ...newTrack, title: 'Priority', _playNext: true };
+  player.state.queue.push(broken, { id: 'ordinary' }, priority);
+  player.ctx.playNext();
+  const loading = player.audioElements.at(-1);
+  assert.equal(loading.src, broken.url);
+  assert.equal(player.state.currentTrack, player.old);
+  loading.dispatchEvent(new Event('error'));
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  assert.match(player.ctx.el.nextTrackStatus.textContent, /Priority/);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await flush();
+  assert.equal(player.state.currentTrack, priority);
+  assert.equal(player.state.queueIndex, 3);
+  assert.equal(player.ctx.el.nextTrackStatus.textContent, '');
+});
+
+test('Next rechecks a changed queue and wraps past an unavailable last track', async () => {
+  const first = Promise.withResolvers();
+  const wrapped = { ...newTrack, title: 'Wrapped' };
+  const broken = { ...newTrack, id: 'broken', title: 'Broken' };
+  const removed = { ...newTrack, id: 'removed', title: 'Removed' };
+  const requests = [];
+  const player = handoffPlayer(url => {
+    const id = new URL(url).searchParams.get('id');
+    requests.push(id);
+    return id === broken.id ? first.promise : Promise.resolve({ json: async () => readyStream });
+  });
+  player.state.queue = [wrapped, player.old, broken, removed];
+  player.state.queueIndex = 1;
+  player.ctx.playNext();
+  player.state.queue = [wrapped, player.old, broken];
+  first.resolve({ json: async () => ({ success: false }) });
+  await flush();
+  assert.deepEqual(requests, ['broken', 'new']);
+  const incoming = player.audioElements.at(-1);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await flush();
+  assert.equal(player.state.currentTrack, wrapped);
+  assert.equal(player.state.queueIndex, 0);
+  assert.equal(player.state.queue.includes(removed), false);
+});
+
+test('Next accepts a late prefetch while the foreground lookup is still pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const prefetch = Promise.withResolvers();
+  let foregroundSignal;
+  const player = handoffPlayer((url, { signal }) => {
+    foregroundSignal = signal;
+    return new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  player.ctx.getStreamInflightKey = () => 'prefetch';
+  player.ctx.streamInfoClientInflight.set('prefetch', { promise: prefetch.promise });
+  const track = { ...newTrack };
+  player.state.queue.push(track);
+  player.ctx.playNext();
+  t.mock.timers.tick(600);
+  await flush();
+  assert.equal(foregroundSignal.aborted, false);
+  prefetch.resolve(readyStream);
+  await flush();
+  assert.equal(foregroundSignal.aborted, true);
+  const incoming = player.audioElements.at(-1);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await flush();
+  assert.equal(player.state.currentTrack, track);
 });
 
 function player(onProbe) {
@@ -157,26 +455,70 @@ test('SoundCloud recovery requests the selected recording even after a proxy fai
 test('manual SoundCloud uses the full permalink and bypasses a same-title cached song',async()=>{
   const server=fs.readFileSync('src/server/server.js','utf8');
   const link='https://soundcloud.com/artist/hit_uncut';
-  let requested, result;
+  const requests = [];
+  let result;
   const ctx={require,path,setTimeout,clearTimeout,ACTIVE_PORT:38472,METADATA_PATH:'metadata',
     fs:{existsSync:()=>true},stripYoutubeTopic:x=>x,normalizeSoundCloudUrl:x=>x,cleanTrackId:x=>x,
     isStrictYtVideoId:()=>false,extractYtIdFromAny:()=>'',isSafeMediaUrl:()=>true,
     findCachedFile:async()=>null,findCachedFileByMeta:()=> 'wrong.mp3',trackMetadataIndex:{},
     streamUrlCache:new Map(),streamInfoInflight:new Map(),buildIntactSearchQueries:()=>[],
     scStreamMetaByUrl:new Map(),sourceCycleState:new Map(),boundMap(){},
-    fetchDirectSoundCloudStreamServer:async url=>{requested=url;return 'https://example.org/correct.mp3';}};
+    isStreamCacheExpired:()=>false,
+    fetchDirectSoundCloudStreamServer:async url=>{requests.push(url);return 'https://example.org/correct.mp3';}};
   vm.runInNewContext(server.slice(server.indexOf('async function handleStreamInfo('),server.indexOf('function upgradeArtworkUrl')),ctx);
-  const res=Object.assign(new EventEmitter(),{writeHead(){},end(s){result=JSON.parse(s);this.emit('finish');}});
-  await ctx.handleStreamInfo({url:'/api/stream-info?platform=soundcloud&source=soundcloud&exact=1&manualSoundCloud=1'},res,link,'123','soundcloud','Song','Artist');
-  assert.equal(requested,link);
-  assert.equal(result.rawStreamUrl,'https://example.org/correct.mp3');
+  const request = async (extra = '', permalink = link) => {
+    const res=Object.assign(new EventEmitter(),{writeHead(){},end(s){result=JSON.parse(s);this.emit('finish');}});
+    const url='/api/stream-info?platform=soundcloud&source=soundcloud&exact=1&manualSoundCloud=1' + extra;
+    await ctx.handleStreamInfo({url},res,permalink,'123','soundcloud','Song','Artist');
+    assert.equal(result.rawStreamUrl,'https://example.org/correct.mp3');
+  };
+  await request('&prefetch=1');
+  const exact = [...ctx.streamUrlCache.values()].find(entry=>entry.data.rawStreamUrl);
+  await request();
+  assert.deepEqual(requests,[link]);
+  assert.equal([...ctx.streamUrlCache.values()][0].timestamp,exact.timestamp);
+  await request('&quality=high');
+  assert.deepEqual(requests,[link,link]);
+  [...ctx.streamUrlCache.values()][0].timestamp -= 90001;
+  await request();
+  assert.deepEqual(requests,[link,link,link]);
+  const different = 'https://soundcloud.com/artist/other';
+  await request('&prefetch=1', different);
+  assert.deepEqual(requests,[link,link,link,different]);
 });
 
 test('manual picks never reuse an automatic lookup or its buffered audio',()=>{
-  const ctx={window:{addEventListener(){}},getTrackStatId:track=>track.id};
+  const ctx={window:{addEventListener(){}},localStorage:{getItem:()=>null},getTrackStatId:track=>track.id};
   vm.runInNewContext(audio.slice(audio.indexOf('var ramPrefetchCache'),audio.indexOf('async function preloadNextTrackStream')),ctx);
   const track={id:'123',platform:'soundcloud',manualSoundCloud:true};
   ctx.ramPrefetchCache.set('123',{blobUrl:'blob:automatic'});
   assert.equal(ctx.getRamPrefetchedEntry(track,'medium'),null);
   assert.notEqual(ctx.getStreamInflightKey(track),ctx.getStreamInflightKey({...track,manualSoundCloud:false}));
+});
+
+test('next-track preparation refreshes an expired URL and keeps fresh streams', async () => {
+  const track = {id,platform:'youtube',_preloadedStreamUrl:proxy,
+    _preloadedStreamQuality:'medium',_preloadedAt:Date.now()-180001};
+  const requests = [];
+  const ctx = {window:{}, state:{queue:[{},track],queueIndex:0,serverPort:38472}, cachedTrackIds:new Set(),
+    getSmartPeekNextIndex:()=>1,isStaticTikTokTrack:()=>false,AbortController,URL,
+    hasManualRecording:()=>false,cleanTrackId:String,
+    localStorage:{getItem:()=>null},getRamPrefetchedEntry:()=>null,getAudioCacheKey:()=>id,
+    manualSourceParams:()=>'',putRamPrefetchEntry(){},warmUpNextAudioBuffer(){},
+    fetch:async (url,options)=>{
+      requests.push({url,options});
+      return {json:async()=>({success:true,streamUrl:proxy+'-refreshed'})};
+    }};
+  const start = audio.indexOf('var streamInfoClientInflight');
+  vm.runInNewContext(audio.slice(start,audio.indexOf('var cfTailAudio',start)),ctx);
+  await ctx.preloadNextTrackStream();
+  assert.equal(requests.length,1,'an expired prepared URL needs a new request');
+  assert.equal(new URL(requests[0].url).searchParams.get('prefetch'),'1');
+  assert.equal(track._preloadedStreamUrl,proxy+'-refreshed');
+  await ctx.preloadNextTrackStream();
+  assert.equal(requests.length,1,'a fresh prepared URL can be reused');
+  track._preloadedRawStreamUrl = 'https://example.org/song?expire=' + (Math.floor(Date.now()/1000)+10);
+  await ctx.preloadNextTrackStream(15000);
+  assert.equal(requests.length,2,'a link that expires during the outro must be refreshed');
+  assert.equal(new URL(requests[1].url).searchParams.get('nearEnd'),'1');
 });

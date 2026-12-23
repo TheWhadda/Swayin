@@ -2,6 +2,7 @@ const fields = {
   minimize: { key: 'windowMinimizeAction', valid: value => ['mini', 'tray', 'taskbar'].includes(value) },
   close: { key: 'windowCloseAction', valid: value => ['close', 'tray'].includes(value) },
   showMiniButton: { key: 'showMiniPlayerButton', valid: value => typeof value === 'boolean' },
+  miniOnAppSwitch: { key: 'miniOnAppSwitch', valid: value => typeof value === 'boolean' },
 };
 
 function readSettings(config) {
@@ -10,6 +11,7 @@ function readSettings(config) {
       : config.autoMiniOnMinimize === false ? 'taskbar' : 'mini',
     close: fields.close.valid(config.windowCloseAction) ? config.windowCloseAction : 'close',
     showMiniButton: config.showMiniPlayerButton === true,
+    miniOnAppSwitch: config.miniOnAppSwitch === true,
   };
 }
 
@@ -35,6 +37,9 @@ function createWindowButtonSettings(readStartupConfig, writeStartupConfig) {
       return settings;
     },
     set,
+    miniOnAppSwitchEnabled() {
+      return settings.miniOnAppSwitch;
+    },
     minimizeAction({ trayAvailable, isMiniWindow, isQuitting }) {
       if (isQuitting) return 'taskbar';
       if (settings.minimize === 'tray' && trayAvailable) return 'tray';
@@ -47,4 +52,22 @@ function createWindowButtonSettings(readStartupConfig, writeStartupConfig) {
   };
 }
 
-module.exports = { createWindowButtonSettings };
+function bindMiniOnAppSwitch(win, canEnterMini, enterMini) {
+  const WM_ACTIVATEAPP = 0x001c;
+  let pending;
+  win.hookWindowMessage(WM_ACTIVATEAPP, wParam => {
+    clearImmediate(pending);
+    if (wParam.readInt32LE() !== 0 || !canEnterMini()) return;
+
+    // Let Windows finish switching, hiding or minimizing the window first.
+    pending = setImmediate(() => {
+      if (!win.isDestroyed() && win.isVisible() && win.isEnabled() && !win.isFocused() &&
+          !win.isMinimized() && !win.isFullScreen() &&
+          !win.getChildWindows().some(child => child.isVisible()) && canEnterMini()) {
+        enterMini();
+      }
+    });
+  });
+}
+
+module.exports = { createWindowButtonSettings, bindMiniOnAppSwitch };

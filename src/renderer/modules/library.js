@@ -1814,6 +1814,7 @@ window.HomeCache = HomeCache;
       } else {
         animateAddFavoriteTrackRow(state.favorites[0]);
       }
+      if (favoritesRecsCached) loadFavoritesRecommendations();
     }
   }
 
@@ -2348,18 +2349,23 @@ window.HomeCache = HomeCache;
   syncTableSortHeaders('playlist', getTrackSortMode('playlist'));
 
   var favoritesRecsCached = null;
-  var isAddingFavRec = false;
 
   function renderFavoritesRecsRows(recs, listEl, sec) {
     if (!listEl) return;
-    if (listEl._renderedRecs === recs && listEl.children.length > 0) return;
+    const favorites = state.favorites.filter(Boolean);
+    const existingIds = new Set(favorites.map(track => track.id).filter(Boolean));
+    const existingCanon = new Set(favorites.map(getTrackCanonicalId));
+    const existingKeys = new Set(favorites.map(track => getTrackNormalizedKey(track.artist, track.title)));
+    recs = recs.filter(track => track &&
+      !existingIds.has(track.id) &&
+      !existingCanon.has(getTrackCanonicalId(track)) &&
+      !existingKeys.has(getTrackNormalizedKey(track.artist, track.title))
+    ).slice(0, 10);
+    if (sec) sec.classList.toggle('hidden', recs.length === 0);
+    const rendered = listEl._renderedRecs;
+    if (rendered?.length === recs.length && recs.every((track, i) => track === rendered[i])) return;
     listEl._renderedRecs = recs;
     listEl.innerHTML = '';
-    if (!recs || recs.length === 0) {
-      if (sec) sec.classList.add('hidden');
-      return;
-    }
-    if (sec) sec.classList.remove('hidden');
 
     const currentCanonicalId = state.currentTrack ? getTrackCanonicalId(state.currentTrack) : '';
     recs.forEach((track, idx) => {
@@ -2381,17 +2387,7 @@ window.HomeCache = HomeCache;
             if (cIdx !== -1) favoritesRecsCached.splice(cIdx, 1);
           }
 
-          row.remove();
-          if (listEl.querySelectorAll('.track-row').length === 0 && sec) {
-            sec.classList.add('hidden');
-          }
-
-          isAddingFavRec = true;
-          try {
-            toggleFavoriteTrack(track);
-          } finally {
-            isAddingFavRec = false;
-          }
+          toggleFavoriteTrack(track);
         });
         actions.appendChild(addBtn);
       }
@@ -2403,14 +2399,10 @@ window.HomeCache = HomeCache;
     const sec = document.getElementById('favorites-recs-section');
     const listEl = document.getElementById('favorites-recs-list');
     if (!sec || !listEl) return;
-    if (isAddingFavRec) return;
-
     if (localStorage.getItem('swayin_show_fav_recs') === '0' || !state.favorites || !state.favorites.length) {
       sec.classList.add('hidden');
       return;
     }
-
-    sec.classList.remove('hidden');
 
     if (!forceRefresh && favoritesRecsCached) {
       renderFavoritesRecsRows(favoritesRecsCached, listEl, sec);
@@ -2448,19 +2440,7 @@ window.HomeCache = HomeCache;
       });
       const data = await res.json();
       if (data && data.success && Array.isArray(data.tracks)) {
-        const existingIds = new Set(state.favorites.map(t => t && t.id).filter(Boolean));
-        const existingCanon = new Set(state.favorites.map(t => t && (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : t.id)).filter(Boolean));
-        const existingKeys = new Set(state.favorites.map(t => t && (typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : '')).filter(Boolean));
-
-        recs = data.tracks.filter(t => {
-          if (!t) return false;
-          const cid = typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : t.id;
-          const k = typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : '';
-          if (t.id && existingIds.has(t.id)) return false;
-          if (cid && existingCanon.has(cid)) return false;
-          if (k && existingKeys.has(k)) return false;
-          return true;
-        }).slice(0, 10);
+        recs = data.tracks;
       }
     } catch (err) {
       console.error('Failed to fetch favorites recommendations', err);
@@ -6723,8 +6703,9 @@ window.HomeCache = HomeCache;
           playSmooth();
         }
       } else if (trackToDownload) {
-        playTrack(trackToDownload).then(() => {
-          if (el.nativeAudio) {
+        const track = trackToDownload;
+        playTrack(track).then(started => {
+          if (started && state.currentTrack === track && el.nativeAudio) {
             el.nativeAudio.currentTime = targetSec;
             playSmooth();
           }
@@ -6737,11 +6718,13 @@ window.HomeCache = HomeCache;
   if (btnCcPreview) {
     btnCcPreview.addEventListener('click', async () => {
       if (!trackToDownload) return;
-      if (!isSameTrack(state.currentTrack, trackToDownload)) {
-        await playTrack(trackToDownload);
+      const track = trackToDownload;
+      const start = trimDraft.start;
+      if (!isSameTrack(state.currentTrack, track) && !await playTrack(track)) {
+        return;
       }
-      if (el.nativeAudio) {
-        el.nativeAudio.currentTime = trimDraft.start;
+      if (isSameTrack(state.currentTrack, track) && el.nativeAudio) {
+        el.nativeAudio.currentTime = start;
         playSmooth();
       }
     });
@@ -7416,7 +7399,7 @@ window.HomeCache = HomeCache;
   function normalizeArtistName(name) {
     return String(name || '')
       .replace(/\b(official|vevo|records|topic)\b/gi, '')
-      .replace(/[^\w\s&-]/g, ' ')
+      .replace(/[^\p{L}\p{M}\p{N}_\s&-]/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .toLowerCase();
@@ -8352,6 +8335,7 @@ window.HomeCache = HomeCache;
     return { day: today, mixes: generatedMixes };
   }
 
+  const startingMixes = new Map();
   async function renderMadeForYou(commitRefresh = false) {
     if (btnRegenMixes?.disabled && !commitRefresh) return;
     const sec = document.getElementById('sp-made-sec');
@@ -8499,12 +8483,38 @@ window.HomeCache = HomeCache;
     const target = commitRefresh ? document.createDocumentFragment() : row;
     if (!commitRefresh) row.innerHTML = '';
 
-    const addMixPlayButton = (card, title, onPlay) => {
+    const addMixPlayButton = (card, id, title, onPlay) => {
       const cover = card.querySelector('.sp-card-cover');
       const button = createCoverPlayButton(title);
       button.classList.add('mix-cover-play');
+      const progress = document.createElement('progress');
+      progress.className = 'next-track-progress';
+      progress.setAttribute('aria-hidden', 'true');
+      button.appendChild(progress);
       cover.appendChild(button);
-      cover.addEventListener('click', onPlay);
+      const showLoading = pending => {
+        button.setAttribute('aria-busy', 'true');
+        button.setAttribute('aria-label', `${t('Loading mix')} · ${title}`);
+        pending.then(() => {
+          button.removeAttribute('aria-busy');
+          setRowPlayAction(button, false);
+        });
+      };
+      if (startingMixes.has(id)) showLoading(startingMixes.get(id));
+      cover.addEventListener('click', async () => {
+        if (startingMixes.has(id)) return;
+        const { promise, resolve } = Promise.withResolvers();
+        startingMixes.set(id, promise);
+        showLoading(promise);
+        try {
+          await onPlay();
+        } catch (_) {
+          showToast(t('Could not start mix'), 'error');
+        } finally {
+          startingMixes.delete(id);
+          resolve();
+        }
+      });
     };
 
     if (hasWave) {
@@ -8527,7 +8537,7 @@ window.HomeCache = HomeCache;
         }
       });
       decorateSupermixCard(myWaveCard, tracks);
-      addMixPlayButton(myWaveCard, 'Supermix', () => playWaveTracks(tracks));
+      addMixPlayButton(myWaveCard, 'supermix', 'Supermix', () => playWaveTracks(tracks, true));
       target.appendChild(myWaveCard);
     }
 
@@ -8596,7 +8606,7 @@ window.HomeCache = HomeCache;
           }
         }
       });
-      addMixPlayButton(card, title, () => playCollectionTracks(mix.tracks, 'album'));
+      addMixPlayButton(card, mix.id || `daily-mix-${i + 1}`, title, () => playCollectionTracks(mix.tracks, 'album', false, true));
       target.appendChild(card);
     });
 
@@ -9740,6 +9750,7 @@ window.HomeCache = HomeCache;
             feed._lastSig = '';
             renderSidebarLibraryFeed(false);
           }
+          if (typeof prefetchUpcomingQueueStreams === 'function') prefetchUpcomingQueueStreams();
         });
       }
       frag.appendChild(autoplayBar);

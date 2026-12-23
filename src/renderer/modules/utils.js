@@ -1508,7 +1508,9 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         e.stopPropagation();
         const val = opt.dataset.val;
         if (val) {
+          const changed = localStorage.getItem('swayin_audio_quality') !== val;
           localStorage.setItem('swayin_audio_quality', val);
+          if (changed) window.refreshUpcomingQueueAudio?.();
           applySelection(val);
         }
         drop.classList.remove('open');
@@ -1952,7 +1954,6 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         });
       }).catch(() => {}); // Other platforms have no Windows update channels.
     }
-    const originalBtnHtml = btn ? btn.innerHTML : 'Check for updates';
     let manualUpdateCheck = false;
     let checkTimeoutId = null;
     let fallbackReleaseUrl = 'https://github.com/TheWhadda/Swayin/releases/latest';
@@ -1961,6 +1962,12 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     let latestUpdateInfo = null;
     let isUpdateDownloaded = false;
     let isWaitingToRestart = false;
+    const updateModal = $('update-modal');
+
+    function setUpdateActionLabel(button, label = 'Install and restart') {
+      button.dataset.i18nEn = label;
+      button.textContent = t(label);
+    }
 
     function formatRelativeReleaseTime(isoDateStr) {
       if (!isoDateStr) return 'New release';
@@ -2000,8 +2007,6 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
     }
 
     function populateOtaUpdateSheet(info) {
-      const modal = document.getElementById('update-modal');
-      const sheet = document.getElementById('update-sheet-card');
       const spinnerBox = document.getElementById('update-center-spinner');
       const timeEl = document.getElementById('update-release-time');
       const verEl = document.getElementById('update-version-badge');
@@ -2009,7 +2014,7 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
       const bannerWrap = document.getElementById('update-banner-wrap');
       const bannerImg = document.getElementById('update-banner-img');
       const bodyGrid = document.getElementById('update-body-grid');
-      if (!modal || !sheet || !notesEl) return;
+      if (!updateModal || !notesEl) return;
 
       const rawVer = String(info?.version || '').replace(/^v/i, '');
       const ignoredVer = localStorage.getItem('swayin_ignored_update_ver') || '';
@@ -2020,7 +2025,9 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
       if (timeEl) timeEl.textContent = formatRelativeReleaseTime(info?.publishedAt || info?.releaseDate || '');
       const changelogLink = document.getElementById('update-changelog-link');
       const releaseUrl = info?.htmlUrl || info?.url || (rawVer ? `https://github.com/TheWhadda/Swayin/releases/tag/v${rawVer}` : 'https://github.com/TheWhadda/Swayin/releases');
+      const opensRelease = !canNativeInstall && !isUpdateDownloaded && !!info?.htmlUrl;
       if (changelogLink) {
+        changelogLink.classList.toggle('hidden', opensRelease);
         changelogLink.href = releaseUrl;
         changelogLink.onclick = (ev) => {
           ev.preventDefault();
@@ -2036,7 +2043,7 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
       const btnNowEl = document.getElementById('btn-update-now');
       if (btnNowEl) {
         btnNowEl.disabled = false;
-        btnNowEl.textContent = typeof t === 'function' ? t('Update') : 'Update';
+        setUpdateActionLabel(btnNowEl, opensRelease ? 'Open release page' : 'Install and restart');
       }
 
       const { cleanText, bannerUrl } = parseGithubReleaseBodyAndBanner(info?.releaseNotes || '');
@@ -2061,9 +2068,8 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         if (bodyGrid) bodyGrid.classList.add('no-banner');
       }
 
-      sheet.classList.remove('leaving');
       if (spinnerBox) spinnerBox.classList.add('hidden');
-      modal.classList.remove('hidden');
+      if (!updateModal.open) updateModal.showModal();
     }
 
     function restoreButton() {
@@ -2074,7 +2080,8 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
       }
       if (btn) {
         btn.disabled = false;
-        btn.innerHTML = originalBtnHtml;
+        $('check-updates-spinner').classList.add('hidden');
+        setUpdateActionLabel($('check-updates-label'), 'Check for updates');
       }
     }
 
@@ -2128,7 +2135,7 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
       try {
         if (!navigator.onLine) {
           restoreButton();
-          showToast('Could not check for updates: No internet connection', 'error');
+          showToast('Connect to the internet to check for updates.', 'error');
           return;
         }
         if (api && api.getAppVersion) {
@@ -2155,14 +2162,13 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
           };
           populateOtaUpdateSheet(latestUpdateInfo);
           restoreButton();
-          showToast(`Update available: v${latestVersion}`, 'info');
         } else {
           restoreButton();
-          showToast('You are using the latest version of Swayin!', 'success');
+          showToast('Swayin is up to date.', 'success');
         }
       } catch (err) {
         restoreButton();
-        showToast('Could not check for updates', 'error');
+        showToast('Could not check for updates. Try again.', 'error');
       }
     }
 
@@ -2171,21 +2177,22 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         if (manualUpdateCheck) return;
         manualUpdateCheck = true;
         btn.disabled = true;
-        btn.innerHTML = `<svg class="swayin-g-spinner sm" style="margin-right:8px;" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" pathLength="100" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg><span>Checking...</span>`;
+        $('check-updates-spinner').classList.remove('hidden');
+        setUpdateActionLabel($('check-updates-label'), 'Checking for updates…');
 
         if (api && api.checkForUpdates) {
           try {
             const result = await api.checkForUpdates();
             if (result?.launcher) {
               restoreButton();
-              if (result.status === 'unpacked') showToast('Автообновление доступно после установки плеера', 'info');
-              if (result.status === 'current') showToast('Установлена последняя версия Swayin', 'success');
-              if (result.status === 'error') showToast('Не удалось проверить или загрузить обновление', 'error');
+              if (result.status === 'unpacked') showToast('Install Swayin to get automatic updates.', 'info');
+              if (result.status === 'current') showToast('Swayin is up to date.', 'success');
+              if (result.status === 'error') showToast('Could not prepare the update. Try again.', 'error');
               return;
             }
           } catch (_) {
             restoreButton();
-            showToast('Не удалось проверить обновления', 'error');
+            showToast('Could not check for updates. Try again.', 'error');
             return;
           }
         }
@@ -2209,6 +2216,8 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         latestUpdateInfo = { ...info };
       }
       if (isWaitingToRestart) {
+        const button = $('btn-update-now');
+        if (button) setUpdateActionLabel(button, 'Installing update…');
         setTimeout(() => {
           if (window.electronAPI && window.electronAPI.installUpdateNow) {
             window.electronAPI.installUpdateNow();
@@ -2217,8 +2226,7 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
           }
         }, 600);
       } else {
-        const modal = document.getElementById('update-modal');
-        if (modal && modal.classList.contains('hidden')) {
+        if (updateModal && !updateModal.open) {
           populateOtaUpdateSheet(latestUpdateInfo || info);
         }
       }
@@ -2246,12 +2254,12 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         if (progWrap) progWrap.classList.add('hidden');
         if (btnNowEl) {
           btnNowEl.disabled = false;
-          btnNowEl.textContent = typeof t === 'function' ? t('Update') : 'Update';
+          setUpdateActionLabel(btnNowEl);
         }
         if (isWaitingToRestart) {
           isWaitingToRestart = false;
           if (errObj && errObj.message && /SHA/i.test(errObj.message)) {
-            showToast(errObj.message, 'error');
+            showToast('Could not verify the update. Try again.', 'error');
             return;
           }
           if (latestUpdateInfo?.htmlUrl) {
@@ -2263,8 +2271,6 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
               }
             } catch (_) {}
           }
-        } else if (wasManual) {
-          showToast('Could not check for updates', 'error');
         }
       });
     }
@@ -2300,7 +2306,7 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         const progWrap = document.getElementById('update-progress-wrap');
         if (progWrap) progWrap.classList.remove('hidden');
         btnUpdateNow.disabled = true;
-        btnUpdateNow.textContent = typeof t === 'function' ? t('Updating...') : 'Updating...';
+        setUpdateActionLabel(btnUpdateNow, isUpdateDownloaded ? 'Installing update…' : 'Downloading update…');
 
         if (isUpdateDownloaded) {
           const fill = document.getElementById('update-progress-fill');
@@ -2326,6 +2332,11 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
 
     const btnUpdateLater = document.getElementById('btn-update-later');
     if (btnUpdateLater) {
+      updateModal.addEventListener('keydown', event => event.stopPropagation());
+      updateModal.addEventListener('cancel', event => {
+        event.preventDefault();
+        btnUpdateLater.click();
+      });
       btnUpdateLater.addEventListener('click', () => {
         if (latestUpdateInfo?.version) {
           localStorage.setItem('swayin_ignored_update_ver', String(latestUpdateInfo.version).replace(/^v/i, ''));
@@ -2333,12 +2344,7 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
         if (api && api.updateAction) {
           api.updateAction('ignore');
         }
-        const sheet = document.getElementById('update-sheet-card');
-        const modal = document.getElementById('update-modal');
-        if (sheet) sheet.classList.add('leaving');
-        setTimeout(() => {
-          if (modal) modal.classList.add('hidden');
-        }, 260);
+        updateModal.close();
       });
     }
   })();

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const source = fs.readFileSync('src/renderer/modules/utils.js', 'utf8');
-const init = source.slice(source.indexOf('    const btn = $(\'btn-check-updates\')'), source.indexOf('    const originalBtnHtml'));
+const init = source.slice(source.indexOf('    const btn = $(\'btn-check-updates\')'), source.indexOf('    let manualUpdateCheck'));
 
 test('channel action follows the installed version and ignores stale lookups', async () => {
   const button = {dataset:{}, textContent:'Reinstall from channel', addEventListener() {}};
