@@ -31993,6 +31993,7 @@ html body .favorites-heart-cover svg path {
 .mix-cover-play[aria-busy="true"] > .next-track-progress {
   inline-size: 24px;
   block-size: 24px;
+  border-width: 3px;
 }
 
 @keyframes next-track-spin {
