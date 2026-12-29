@@ -24,6 +24,7 @@ test('sidebar Favorites Play starts the sorted collection without opening the vi
       getElementById: () => null
     },
     state: { favorites },
+    localStorage: {getItem:()=>null},
     t: value => value,
     forceAnim: true,
     pinSvg: '',
@@ -40,6 +41,7 @@ test('sidebar Favorites Play starts the sorted collection without opening the vi
 
   for (const [start, end] of [
     ['  function hasManualRecording', '  function isSameFavoriteTrack'],
+    ['  function formatSongCount(', '  function updateFavoritesSubtitle('],
     ['  function playFavorites()', '  var btnShuffleFavorites ='],
     ["      const likedRow = document.createElement('div');", '      frag.appendChild(likedRow);']
   ]) {
@@ -55,4 +57,32 @@ test('sidebar Favorites Play starts the sorted collection without opening the vi
   assert.deepEqual(actions, [[['first', 'later'], 'favorites']]);
   row.click();
   assert.deepEqual(actions, [[['first', 'later'], 'favorites'], 'favorites']);
+});
+
+test('pinned and folder playlist buttons start the latest sorted tracks without opening details', () => {
+  const source = fs.readFileSync('src/renderer/modules/library.js','utf8');
+  const start = source.indexOf('const makeSidebarPlaylistRow =');
+  const nodes=()=>({dataset:{},classList:{add(){}},setAttribute(){},
+    append(...children){this.children=children},addEventListener(key,fn){this[key]=fn}});
+  const calls=[];
+  let current;
+  const ctx=vm.createContext({
+    document:{createElement:nodes}, state:{currentPlaylistId:'another'}, forceAnim:true,
+    isPlaylistPinned:id=>id==='pinned', getPlaylistById:id=>id===current.id?current:null,
+    createCoverPlayButton:nodes, renderPlaylistCover(){}, pinSvg:'', t:String, escapeHtml:String,
+    sortTracksFor:(kind,tracks,id)=>{assert.equal(id,current.id);return tracks.slice().reverse()},
+    playCollectionTracks:(...args)=>calls.push(args), formatSongCount:String
+  });
+  const render=vm.runInContext(source.slice(start,source.indexOf('const sbPlById',start))+'makeSidebarPlaylistRow',ctx);
+  for(const id of ['pinned','normal','nested']){
+    const folder=id==='nested'?'f':'';
+    const getButton=tracks=>render({id,tracks},folder).children[0].children[1];
+    assert.equal(getButton([]).hidden,true);
+    const play=getButton(['stale']);
+    current={id,tracks:['a','b']};
+    let stopped=false;
+    play.click({stopPropagation(){stopped=true}});
+    assert.ok(stopped);
+    assert.deepEqual(calls.pop(),[['b','a'],'playlist',false,true,id]);
+  }
 });

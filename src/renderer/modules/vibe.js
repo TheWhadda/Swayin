@@ -11,8 +11,9 @@ async function buildVibeBatch(options, previous = []) {
       const response = await fetch('http://127.0.0.1:' + state.serverPort + '/api/vibe', {
         method: 'POST', headers: {'Content-Type':'application/json'},
         body: JSON.stringify({
-          history: history.slice(0,30), favorites: favorites.slice(0,25),
-          limit: 16, clientProfile: profile,
+          history: history.slice(0, 30).filter(recommendationFilter()),
+          favorites: favorites.slice(0, 25).filter(recommendationFilter()),
+          scope: 'wave', limit: 16, clientProfile: profile,
           seeds: profile.seeds, avoid
         })
       });
@@ -26,8 +27,7 @@ async function buildVibeBatch(options, previous = []) {
 
   const key = track => getTrackNormalizedKey(track.artist, track.title);
   const library = [...favorites, ...history].filter(Boolean);
-  const knownIds = new Set(library.map(getTrackCanonicalId));
-  const knownKeys = new Set(library.map(key));
+  const unseen = recommendationFilter(library, avoid);
   const ids = new Set([...avoid.ids, ...previous.map(getTrackCanonicalId)]);
   const keys = new Set([...avoid.keys, ...previous.map(key)]);
   const artists = new Set(avoid.artists.map(normalizeArtistName).filter(Boolean));
@@ -42,8 +42,10 @@ async function buildVibeBatch(options, previous = []) {
     return true;
   }
   const discoveries = filterPickedTracks(remote).filter(track =>
-    track && !knownIds.has(getTrackCanonicalId(track)) && !knownKeys.has(key(track)) && eligible(track));
-  const familiar = options.mode === 'discover' ? [] : filterPickedTracks(library).filter(eligible);
+    track && unseen(track) && eligible(track));
+  const familiar = options.mode === 'discover' ? [] : filterPickedTracks(library).filter(eligible)
+    .filter(recommendationFilter(previous, avoid));
+  options.familiarOnly = options.mode === 'mix' && !discoveries.length && !!familiar.length;
   // Shuffle familiar songs without disturbing the provider's ranking.
   for (let i = familiar.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -103,8 +105,11 @@ function initVibePanel(form) {
   const start = form.querySelector('button');
   start.disabled = false;
   let revision = 0;
+  let preparing = null;
   form.addEventListener('change', () => {
     revision++;
+    if (preparing && preparing === state._pendingTrackSwitch) cancelPendingTrackSwitch();
+    preparing = null;
     start.disabled = false;
     status.textContent = '';
     localStorage.setItem(storageKey, JSON.stringify(selection()));
@@ -123,16 +128,25 @@ function initVibePanel(form) {
       status.textContent = '';
       if (epoch !== state.loadToken) return;
       if (!tracks.length) {
-        status.textContent = t('No matches. Try different settings.');
+        status.textContent = !state.favorites?.length && !state.history?.length
+          ? t('Play a song or add it to Favorites first.') : t('No matches. Try different settings.');
         return;
       }
-      state.tunedVibe = options;
-      state.myWaveActive = state.isRadioQueue = true;
-      playTrack(tracks[0], tracks, 0, 'tuned-vibe');
+      const playback = playTrack(tracks[0], tracks, 0, 'tuned-vibe', null, () => {
+        state.tunedVibe = options;
+        state.myWaveActive = state.isRadioQueue = true;
+      });
+      if (state._pendingTrackSwitch?.track === tracks[0]) preparing = state._pendingTrackSwitch;
+      const started = await playback;
+      if (started === false && token === revision) status.textContent = t('Could not load the wave. Try again.');
+      else if (options.familiarOnly && token === revision) status.textContent = t('Only familiar songs are available right now.');
     } catch {
       if (token === revision) status.textContent = t('Could not load the wave. Try again.');
     } finally {
-      if (token === revision) start.disabled = false;
+      if (token === revision) {
+        preparing = null;
+        start.disabled = false;
+      }
     }
   });
 }

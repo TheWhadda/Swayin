@@ -39,6 +39,16 @@ function setup(favorites, query = '') {
   return ctx;
 }
 
+test('Russian song counts and durations work offline',()=>{
+  const ctx=setup([]);
+  ctx.localStorage.getItem=k=>k==='swayin_ui_lang'?'ru':null;
+  ctx.updateFavoritesSubtitle([{duration:200},{duration:220}]);
+  assert.match(ctx.el.favoritesSubtitle.textContent,/2 трека, 7 мин/);
+  for(const [count,unit] of [[1,'трек'],[11,'треков'],[22,'трека'],[25,'треков']]){
+    assert.equal(ctx.formatSongCount(count),count+' '+unit);
+  }
+});
+
 test('favorites show and play a bilingual recording once without rewriting the library', () => {
   const saved = [song,alias];
   const ctx = setup(saved,'Бит');

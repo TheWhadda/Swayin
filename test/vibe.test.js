@@ -15,21 +15,82 @@ function setup() {
     computeTasteProfile: async () => ({ seeds: [old] }),
     getWaveAvoid: () => ({ ids: ['skip'], keys: [], artists: ['blocked'] }),
     filterPickedTracks: tracks => tracks.filter(t => t.id !== 'hidden'),
+    recommendationFilter: (tracks=[]) => track => !tracks.some(t => t.id === track.id || t.artist === track.artist && t.title === track.title),
     isTrackBlocked: () => false, isArtistBlocked: () => false,
     isTrackFailedOrUnavailable: () => false, getTrackThumbUrl: () => 'cover',
     getTrackCanonicalId: t => t.id, getTrackNormalizedKey: (a,b) => a+'::'+b,
     normalizeArtistName: a => a, blendFavoritesIntoWave: tracks => tracks,
-    setPickedWave: tracks => { ctx.result = tracks; },
+    t:String, localStorage:{setItem:(k,v)=>{ctx.cache=JSON.parse(v)}},
+    setPickedWave: tracks => { ctx.result = ctx.state.vibeTracks = tracks; },
     fetch: async url => {
       calls.push(url);
       return { json: async () => ({success:true, tracks: url.includes('/hot') ? [song('Chart')] : ctx.results}) };
     }
   });
   const ui = read('ui');
+  const state = read('state');
+  if(state.includes('function readWaveCache(')) vm.runInContext(state.slice(state.indexOf('function readWaveCache('),state.indexOf('(async () => {',state.indexOf('function readWaveCache('))),ctx);
   vm.runInContext(ui.slice(ui.indexOf('async function loadHomePage('), ui.indexOf('var vibeGridEl')), ctx);
   vm.runInContext(read('vibe'), ctx);
   return ctx;
 }
+
+test('wave flags stay on the original playlist until the first track is ready', async () => {
+  const ctx=setup();
+  const handlers={};
+  ctx.localStorage={removeItem(){}};
+  ctx.t=s=>s;
+  ctx.playTrack=async()=>false;
+  const button={};
+  ctx.initVibePanel({elements:{mode:{}}, querySelector:s=>s==='button'?button:{},
+    addEventListener:(name,fn)=>handlers[name]=fn});
+  ctx.results=[fresh];
+  await handlers.submit({preventDefault(){}});
+  assert.ok(!ctx.state.myWaveActive && !ctx.state.isRadioQueue && !ctx.state.tunedVibe);
+});
+
+test('changing mode cancels only the wave currently waiting for audio', async () => {
+  const ctx=setup(), handlers={}, mode={};
+  ctx.initVibePanel({elements:{mode}, querySelector:()=>({}),addEventListener:(name,fn)=>handlers[name]=fn});
+  const request = {};
+  let release, preparing;
+  const started = new Promise(resolve=>preparing=resolve);
+  ctx.cancelPendingTrackSwitch=()=>{request.cancelled=true};
+  ctx.playTrack=async(track,queue,i,context,next,commit)=>{
+    request.track=track;
+    ctx.state._pendingTrackSwitch=request;
+    preparing();
+    await new Promise(resolve=>release=resolve);
+    if(!request.cancelled) commit();
+  };
+  ctx.results=[fresh];
+  const done=handlers.submit({preventDefault(){}});
+  await started;
+  mode.value='familiar';
+  handlers.change();
+  release();
+  await done;
+  assert.ok(request.cancelled && !ctx.state.myWaveActive);
+});
+
+test('chart provenance survives a cache hit and failed refresh', async () => {
+  const ctx=setup();
+  ctx.results=[];
+  await ctx.loadHomePage(true);
+  assert.equal(ctx.cache.isHotPicks,true);
+  ctx.safeJson=()=>ctx.cache;
+  assert.equal(ctx.readWaveCache().tracks[0].title,'Chart');
+  ctx.fetch=async()=>{throw Error('offline')};
+  await ctx.loadHomePage(true);
+  assert.equal(ctx.state.isHotPicks,true);
+});
+
+test('mixed mode reports a fallback to familiar songs',async()=>{
+  const ctx=setup(),options={mode:'mix'};
+  ctx.fetch=async()=>{throw Error('offline')};
+  assert.equal((await ctx.buildVibeBatch(options)).length,2);
+  assert.equal(options.familiarOnly,true);
+});
 
 test('short personalized batch survives instead of switching to charts', async () => {
   const ctx = setup();

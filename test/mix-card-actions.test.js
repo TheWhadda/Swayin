@@ -131,6 +131,13 @@ for (const [index, title, track] of [
   });
 }
 
+test('a chart is not advertised as a personalized Supermix', () => {
+  const {ctx,row}=renderMixCards();
+  ctx.state.isHotPicks=true;
+  ctx.renderMadeForYou();
+  assert.equal(row.children[0].querySelector('.sp-card-title').textContent,'Popular now');
+});
+
 test('Regenerate keeps the old row until both requests and artwork settle', async () => {
   const { ctx, row, button, cards, actions } = renderMixCards();
   const wave = Promise.withResolvers();

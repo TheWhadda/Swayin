@@ -149,8 +149,8 @@ test('Songs tab reports a SoundCloud failure even when playlists match', async (
 
 test('quick search promotes exact titles before limits and plays the displayed queue', async () => {
   const ui = fs.readFileSync('src/renderer/modules/ui.js', 'utf8');
-  function element() {
-    return {children:[], classList:{remove(){}}, addEventListener(type, fn){this[type]=fn;},
+  function element(tagName) {
+    return {tagName, children:[], classList:{remove(){}}, addEventListener(type, fn){this[type]=fn;},
       appendChild(child){this.children.push(...(child.fragment ? child.children : [child]));}};
   }
   const host = element();
@@ -173,6 +173,7 @@ test('quick search promotes exact titles before limits and plays the displayed q
   assert.equal(prefetched[0].id,6);
   assert.equal(ctx.quickSearchState.artists[0]?.name,title);
   const rows = host.children.at(-1).children.filter(row=>row.className.startsWith('qs-row '));
+  assert.ok(rows.every(row=>row.tagName==='button' && row.type==='button'));
   assert.deepEqual(rows.slice(0,4).map(row=>row.className), ['qs-row qs-row-track','qs-row qs-row-track','qs-row qs-row-artist','qs-row qs-row-album']);
   assert.equal(rows.length,10);
   rows[1].click();

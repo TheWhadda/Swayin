@@ -1080,16 +1080,35 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
   }
 
-  function recordRecapListeningEntry(track, listenedSec, presetName) {
+  function recordRecapListeningEntry(track, listenedSec, presetName, session) {
     if (!track || !(listenedSec >= 15)) return;
+    const sec = Math.round(listenedSec);
+    const previous = session?.recapEntry;
+    if (previous?.sec === sec) return;
+    const list = getRecapLogEntries();
+    let entry = previous && list.findLast(item => item?.id === previous.id && item.ts === previous.ts);
+    if (entry) {
+      entry.sec = sec;
+    } else {
+      entry = makeRecapEntry(track, sec, presetName);
+      if (!entry) return;
+      list.push(entry);
+      if (list.length > 2500) list.splice(0, list.length - 2500);
+    }
+    try {
+      localStorage.setItem(RECAP_LOG_KEY, JSON.stringify(list));
+      if (session) session.recapEntry = entry;
+    } catch (_) {}
+  }
+
+  function makeRecapEntry(track, sec, presetName) {
     const title = String(track.title || '').trim();
     if (!title) return;
     const artist = String(track.artist || 'Unknown Artist').trim();
     const id = getTrackStatId(track) || String(track.id || `${artist}:${title}`);
     const cover = (typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(track) : '') || track.thumbnail || track.cover || '';
     const preset = String(presetName || getActivePresetLabel() || 'Normal').trim();
-    const list = getRecapLogEntries();
-    list.push({
+    return {
       ts: Date.now(),
       id,
       trackId: track.id,
@@ -1098,15 +1117,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       title,
       artist,
       cover,
-      sec: Math.round(listenedSec),
+      sec,
       preset
-    });
-    if (list.length > 2500) {
-      list.splice(0, list.length - 2500);
-    }
-    try {
-      localStorage.setItem(RECAP_LOG_KEY, JSON.stringify(list));
-    } catch (_) {}
+    };
   }
 
   function recapPeriod(period, now = new Date()) {
@@ -1233,8 +1246,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     countedPlay: false,
     flushedMs: 0,
     diskCacheNotified: false,
-    recapLoggedSec: 0,
-    presetName: 'Normal'
+    recapEntry: null
   };
 
   function extractRawStreamUrlForTrack(track) {
@@ -1286,18 +1298,13 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     trackStatsSession.countedPlay = false;
     trackStatsSession.flushedMs = 0;
     trackStatsSession.diskCacheNotified = false;
-    trackStatsSession.recapLoggedSec = 0;
-    trackStatsSession.presetName = getActivePresetLabel();
+    trackStatsSession.recapEntry = null;
   }
 
   function flushTrackStatsSession(forceComplete = false) {
     if (!trackStatsSession.key || !trackStatsSession.track) return;
     const totalSecNow = Math.round(trackStatsSession.accumulatedMs / 1000);
-    const unloggedSec = totalSecNow - (trackStatsSession.recapLoggedSec || 0);
-    if (totalSecNow >= 15 && unloggedSec >= 15) {
-      recordRecapListeningEntry(trackStatsSession.track, unloggedSec, getActivePresetLabel() || trackStatsSession.presetName);
-      trackStatsSession.recapLoggedSec = totalSecNow;
-    }
+    recordRecapListeningEntry(trackStatsSession.track, totalSecNow, null, trackStatsSession);
     const durSec = typeof getReliableTrackDuration === 'function' ? getReliableTrackDuration() : (Number(trackStatsSession.track.duration) || 0);
     const playThresholdMs = (durSec > 0 && durSec < 40) ? Math.max(8000, Math.round(durSec * 600)) : 25000;
     const audioPos = (el.nativeAudio && Number.isFinite(el.nativeAudio.currentTime)) ? el.nativeAudio.currentTime : 0;
@@ -1866,10 +1873,23 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
   window.playEditedSource = playEditedSource;
 
   function createVersionPreview(picker) {
-    const host = picker.querySelector('.version-preview');
-    const main = el.nativeAudio;
+    const preview = createTrackPreview(picker);
+    return {
+      start: (recording, button, report) => preview.start(recording, {button, report}),
+      stop: preview.stop
+    };
+  }
+
+  function createTrackPreview(picker) {
+    const host = picker?.querySelector('.version-preview');
     let active;
     let interrupted;
+    let muted = false;
+
+    function setMuted(value) {
+      muted = Boolean(value);
+      if (active) active.audio.muted = muted || state.isMuted;
+    }
 
     function release() {
       if (!active) return;
@@ -1880,38 +1900,48 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       hls?.destroy();
       audio.removeAttribute('src');
       audio.load();
-      host.replaceChildren();
-      button.removeAttribute('aria-pressed');
+      host?.replaceChildren();
+      button?.removeAttribute('aria-pressed');
       report('stopped');
     }
 
     function stop(resume = true) {
       release();
       const shouldResume = interrupted && state.currentTrack === interrupted.track &&
-        state.loadToken === interrupted.token && main.paused;
+        state.loadToken === interrupted.token && el.nativeAudio === interrupted.main && interrupted.main.paused;
       interrupted = null;
       if (shouldResume && resume) playSmooth();
       return shouldResume && !resume;
     }
 
-    async function start(recording, button, report) {
-      if (active?.button === button) {
+    async function start(recording, {button, report = () => {}, seekRatio = 0} = {}) {
+      if (button && active?.button === button) {
         stop();
         return;
       }
       release();
       const controller = new AbortController();
       const {signal} = controller;
+      const main = el.nativeAudio;
+      const token = state.loadToken;
       const audio = new Audio();
       active = {controller, audio, button, report};
-      audio.controls = true;
+      if (button) {
+        audio.controls = true;
+        audio.controlsList.add('nodownload');
+        audio.setAttribute('aria-label', button.title);
+        button.setAttribute('aria-pressed', 'true');
+      }
       audio.preload = 'none';
-      audio.controlsList.add('nodownload');
-      audio.setAttribute('aria-label', button.title);
       audio.volume = Math.min(0.1, state.volume ** 2);
-      audio.muted = state.isMuted;
-      button.setAttribute('aria-pressed', 'true');
+      audio.muted = muted || state.isMuted;
       report('loading');
+      const isCurrent = () => {
+        if (signal.aborted) return false;
+        if (main === el.nativeAudio && token === state.loadToken && (!picker || picker.open)) return true;
+        stop();
+        return false;
+      };
       const fail = (reason) => {
         if (signal.aborted) return;
         stop();
@@ -1919,30 +1949,37 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       };
       audio.addEventListener('error', fail, {signal});
       audio.addEventListener('ended', () => stop(), {signal});
-      audio.addEventListener('playing', () => report('playing'), {signal});
-      main.addEventListener('play', () => { if (!main.paused) stop(); }, {signal});
-      const play = () => {
-        if (signal.aborted || !picker.open) return;
+      audio.addEventListener('playing', () => {
+        if (!isCurrent()) return;
         if (!main.paused) {
-          interrupted = {track:state.currentTrack, token:state.loadToken};
+          interrupted = {track:state.currentTrack, token, main};
           stopCrossfadeTail();
           main.pause();
         }
-        host.replaceChildren(audio);
+        report('playing');
+      }, {signal});
+      if (seekRatio > 0) {
+        const seek = () => {
+          if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+          audio.removeEventListener('loadedmetadata', seek);
+          audio.removeEventListener('canplay', seek);
+          audio.currentTime = Math.floor(audio.duration * seekRatio);
+        };
+        audio.addEventListener('loadedmetadata', seek, {signal});
+        audio.addEventListener('canplay', seek, {signal});
+      }
+      main.addEventListener('play', () => { if (!main.paused) stop(); }, {signal});
+      const play = () => {
+        if (!isCurrent()) return;
+        host?.replaceChildren(audio);
         audio.play().catch(fail);
       };
       try {
-        const params = new URLSearchParams({
-          platform:recording.platform, id:recording.id, url:recording.url, prefetch:'1',
-          quality:localStorage.getItem('swayin_audio_quality') || 'medium'
-        });
-        const response = await fetch('http://127.0.0.1:' + state.serverPort +
-          '/api/stream-info?' + manualSourceParams(recording) + params, {signal});
-        const data = await response.json();
-        if (signal.aborted || !picker.open) return;
-        if (!response.ok || !data.success || !data.streamUrl) return fail(data.needAuth ? 'login' : 'error');
+        const data = await resolvePreviewStream(recording, signal);
+        if (!isCurrent()) return;
+        if (!data.success || !data.streamUrl) return fail(data.needAuth ? 'login' : 'error');
         if (main.sinkId && audio.setSinkId) await audio.setSinkId(main.sinkId);
-        if (signal.aborted || !picker.open) return;
+        if (!isCurrent()) return;
         if (data.isHls && window.Hls && Hls.isSupported()) {
           const hls = active.hls = new Hls({maxBufferLength:10});
           hls.on(Hls.Events.ERROR, (_, error) => { if (error.fatal) fail(); });
@@ -1957,7 +1994,26 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         fail();
       }
     }
-    return {start, stop};
+    return {start, stop, setMuted};
+  }
+
+  async function resolvePreviewStream(track, signal) {
+    const local = getLocalPlaybackSource(track);
+    if (local) return {success:true, streamUrl:local};
+    const params = new URLSearchParams({
+      platform:track.platform || 'ytmusic', id:track.resolvedYtId || track.id || '', url:track.url || '', prefetch:'1',
+      quality:localStorage.getItem('swayin_audio_quality') || 'medium'
+    });
+    if (track.title) {
+      params.set('title', track.title);
+      params.set('artist', track.artist || '');
+      params.set('q', track.searchQuery || [track.artist, track.title].filter(Boolean).join(' - '));
+      if (localStorage.getItem('swayin_library_streaming') === '1') params.set('swayinStream', '1');
+    }
+    const response = await fetch('http://127.0.0.1:' + state.serverPort +
+      '/api/stream-info?' + manualSourceParams(track) + params, {signal});
+    const data = await response.json();
+    return response.ok ? data : {success:false, needAuth:data.needAuth};
   }
 
   function commitTrackSelection(track, queueList, startIndex, context, transition) {
@@ -1992,6 +2048,8 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       }
     }
     state._skipRecordedFor = null;
+    // Account for the outgoing mode before enabling a new wave or resetting history.
+    transition.beforePreparedPlayback?.();
 
     if (context !== 'album') currentAlbumPlayRunId++;
     state._streamRecoverCount = 0;
@@ -2109,7 +2167,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     if (isFreshQueue) {
       const owner = context === 'playlist' && state.playlists.find(pl =>
         pl.id === state.currentPlaylistId && pl.tracks?.includes(track));
-      state.queuePlaylistId = owner?.id ?? null;
+      state.queuePlaylistId = transition.playlistId ?? owner?.id ?? null;
       state.queue = [...queueList];
       if (startIndex >= 0 && startIndex < state.queue.length && isSameTrack(state.queue[startIndex], track)) {
         state.queueIndex = startIndex;
@@ -2242,7 +2300,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     return currentToken;
   }
 
-  async function playTrack(track, queueList = null, startIndex = -1, context = null, next = null, beforePreparedPlayback = null) {
+  async function playTrack(track, queueList = null, startIndex = -1, context = null, next = null, beforePreparedPlayback = null, playlistId = null) {
     if (!track || !el.nativeAudio) return;
     if (syncState && syncState.active) {
       const overlay = document.getElementById('sync-mode-overlay');
@@ -2342,13 +2400,12 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
     prioritizeTrackStream(track);
     const commitSelection = prepared => {
-      beforePreparedPlayback?.();
       if (next) {
         queueList = state.queue;
         startIndex = queueList.indexOf(track);
       }
       currentToken = commitTrackSelection(track, queueList, startIndex, context, {
-        fetchController, outgoingAudio, naturalEnding, backNavigation, shouldCrossfade, prepared
+        fetchController, outgoingAudio, naturalEnding, backNavigation, shouldCrossfade, prepared, playlistId, beforePreparedPlayback
       });
     };
 
@@ -4146,7 +4203,10 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       ? [...(state._shuffleOrder?.slice(state._shuffleOrderPos + 1) || []), ...positions]
       : [...positions.slice(index + 1), ...(allowWrap ? positions.slice(0, index) : [])];
     return [findNextUserQueuedIndex(index), ...candidates].find(i =>
-      i !== index && i !== state.queueIndex && (allowWrap || i > state.queueIndex) && isShuffleEligibleIndex(i, queue) &&
+      i !== index && i !== state.queueIndex && isShuffleEligibleIndex(i, queue) &&
+      (allowWrap || (state.isShuffle
+        ? !state._shufflePlayedIndices?.has(i) && !state._shufflePlayedIds?.has(getShuffleTrackId(queue[i], i))
+        : i > state.queueIndex)) &&
       !isSameTrack(queue[i], track) && !isSameTrack(queue[i], state.currentTrack)
     ) ?? -1;
   }
@@ -4162,6 +4222,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
   }
 
   async function startNextQueueTrack(index, allowWrap = true) {
+    if (state.tunedVibe) allowWrap = false;
     const queue = state.queue;
     let track = queue[index];
     if (!track) return;
@@ -4177,7 +4238,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     }
     const fallback = queue[getNextFallbackIndex(track, index, allowWrap)];
     const context = state.currentTrackContext;
+    const token = state.loadToken;
     const started = await playNextCandidate(queue, index, context, Boolean(fallback), ready);
+    if (state.loadToken !== token) return;
     if (started === false && fallback) {
       const activeQueue = state.queue;
       let fallbackIndex = activeQueue.indexOf(fallback);
@@ -4221,6 +4284,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       }
 
       const lastSwitch = state._queueSwitch;
+      const originalQueue = state.queue;
+      const originalToken = state.loadToken;
+      const superseded = () => originalQueue !== state.queue || originalToken !== state.loadToken;
       const fromIndex = lastSwitch?.queue === state.queue && lastSwitch.from === state.currentTrack
         ? lastSwitch.index : state.queueIndex;
       const userQueuedIdx = findNextUserQueuedIndex(fromIndex);
@@ -4253,6 +4319,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         if (pool.length === 0) {
           if (state.isRadioQueue) {
             await ensureInfiniteWaveQueue(true);
+            if (superseded()) return;
             const refreshedEligible = state.queue.map((_, index) => index)
               .filter(index => isShuffleEligibleIndex(index, state.queue));
             pool = refreshedEligible.filter(index => {
@@ -4261,6 +4328,10 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
               if (cid && state._shufflePlayedIds.has(cid)) return false;
               return true;
             });
+          }
+          if (!pool.length && state.myWaveActive && state.tunedVibe) {
+            showToast(t('No more matching tracks'), 'info');
+            return;
           }
           if (pool.length === 0 && !state.myWaveActive && autoplayEnabled()) {
             if (await startAutoplay()) return;
@@ -4277,6 +4348,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
               context: state.currentTrackContext,
               current: state.currentTrack
             });
+            if (superseded()) return;
             if (pick) nextIdx = state.queue.findIndex(track => isSameTrack(track, pick));
             if (nextIdx >= 0 && (isTrackBlocked(state.queue[nextIdx]) || isArtistBlocked(state.queue[nextIdx]?.artist))) {
               nextIdx = -1;
@@ -4305,6 +4377,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       if (nextIdx >= state.queue.length) {
         if (state.isRadioQueue) {
           await ensureInfiniteWaveQueue(true);
+          if (superseded()) return;
           while (nextIdx < state.queue.length && (!state.queue[nextIdx] || isTrackBlocked(state.queue[nextIdx]) || isArtistBlocked(state.queue[nextIdx].artist))) {
             nextIdx++;
           }
@@ -4314,6 +4387,10 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
           }
         }
 
+        if (state.myWaveActive && state.tunedVibe) {
+          showToast(t('No more matching tracks'), 'info');
+          return;
+        }
         if (state.myWaveActive && typeof extendMyWaveQueue === 'function') {
           const added = await extendMyWaveQueue();
           if (added) {
@@ -6015,12 +6092,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
     if (Array.isArray(state.vibeTracks)) {
       state.vibeTracks = state.vibeTracks.filter(t => !isMatch(t));
-      try {
-        localStorage.setItem('swayin_my_wave_cache', JSON.stringify({ ts: Date.now(), tracks: state.vibeTracks }));
-      } catch (_) {}
-      if (window.HomeCache) {
-        window.HomeCache.set('home_vibe', state.vibeTracks);
-      }
+      saveWaveCache();
     }
 
     if (Array.isArray(myWaveCurrentTracks)) {
@@ -6099,49 +6171,25 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     isExtendingMyWave = true;
     try {
       const profile = await computeTasteProfile();
-      const baseAvoid = typeof getWaveAvoid === 'function' ? getWaveAvoid() : { ids: [], keys: [], artists: [] };
-      const avoidIds = new Set(Array.isArray(baseAvoid.ids) ? baseAvoid.ids : []);
-      const avoidKeys = new Set(Array.isArray(baseAvoid.keys) ? baseAvoid.keys : []);
-      (state.queue || []).forEach(t => {
-        if (!t) return;
-        const cid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : '') || (t.id ? String(t.id).trim() : '');
-        if (cid) avoidIds.add(cid);
-        const k = (t.artist && t.title && typeof getTrackNormalizedKey === 'function') ? getTrackNormalizedKey(t.artist, t.title) : '';
-        if (k && k !== '::') avoidKeys.add(k);
-      });
-      const mergedAvoid = {
-        ids: Array.from(avoidIds),
-        keys: Array.from(avoidKeys),
-        artists: Array.isArray(baseAvoid.artists) ? baseAvoid.artists : []
-      };
+      const mergedAvoid = getWaveAvoid(originalQueue);
       const res = await fetch(`http://127.0.0.1:${state.serverPort}/api/vibe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          history: (state.history || []).slice(0, 30),
-          favorites: (state.favorites || []).slice(0, 25),
+          history: (state.history || []).slice(0, 30).filter(recommendationFilter()),
+          favorites: (state.favorites || []).slice(0, 25).filter(recommendationFilter()),
           platform: 'youtube',
           limit: 8,
           clientProfile: profile,
           seeds: profile.seeds,
+          scope: state.myWaveActive ? 'home' : 'wave',
           avoid: mergedAvoid
         })
       });
       const data = await res.json();
       if (state.queue !== originalQueue) return false;
       if (data.success && Array.isArray(data.tracks) && data.tracks.length > 0) {
-        const existingIds = new Set(avoidIds);
-        const existingKeys = new Set(avoidKeys);
-        const newTracks = [];
-        for (const t of filterPickedTracks(data.tracks)) {
-          if (!t) continue;
-          const cid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : '') || (t.id ? String(t.id).trim() : '');
-          const nkey = (t.artist && t.title && typeof getTrackNormalizedKey === 'function') ? getTrackNormalizedKey(t.artist, t.title) : '';
-          if ((cid && existingIds.has(cid)) || (nkey && existingKeys.has(nkey))) continue;
-          if (cid) existingIds.add(cid);
-          if (nkey) existingKeys.add(nkey);
-          newTracks.push(t);
-        }
+        const newTracks = filterPickedTracks(data.tracks).filter(recommendationFilter(originalQueue));
         if (newTracks.length > 0) {
           state.queue.push(...newTracks);
           updateQueueBadge();
@@ -6168,47 +6216,26 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     try {
       const port = state.serverPort || 38472;
       const taste = typeof computeTasteProfile === 'function' ? await computeTasteProfile() : { seeds: [], topArtists: [] };
-      const baseAvoid = typeof getWaveAvoid === 'function' ? getWaveAvoid() : { ids: [], keys: [], artists: [] };
-      const seenIds = new Set(Array.isArray(baseAvoid.ids) ? baseAvoid.ids : []);
-      const seenKeys = new Set(Array.isArray(baseAvoid.keys) ? baseAvoid.keys : []);
-      (state.queue || []).forEach(t => {
-        if (!t) return;
-        const cid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : '') || (t.id ? String(t.id).trim() : '');
-        if (cid) seenIds.add(cid);
-        const k = (t.artist && t.title && typeof getTrackNormalizedKey === 'function') ? getTrackNormalizedKey(t.artist, t.title) : '';
-        if (k && k !== '::') seenKeys.add(k);
-      });
-      const mergedAvoid = {
-        ids: Array.from(seenIds),
-        keys: Array.from(seenKeys),
-        artists: Array.isArray(baseAvoid.artists) ? baseAvoid.artists : []
-      };
+      const mergedAvoid = getWaveAvoid(originalQueue);
       const res = await fetch('http://127.0.0.1:' + port + '/api/vibe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          history: (state.history || []).slice(0, 30),
-          favorites: (state.favorites || []).slice(0, 25),
+          history: (state.history || []).slice(0, 30).filter(recommendationFilter()),
+          favorites: (state.favorites || []).slice(0, 25).filter(recommendationFilter()),
           platform: 'youtube',
           limit: 12,
           clientProfile: taste,
           seeds: taste.seeds || [],
+          scope: state.myWaveActive ? 'home' : 'wave',
           avoid: mergedAvoid
         })
       });
       const data = await res.json();
       if (state.queue !== originalQueue) return false;
       const incoming = Array.isArray(data && data.tracks) ? data.tracks : [];
-      const fresh = [];
-      for (const t of state.myWaveActive ? filterPickedTracks(incoming) : incoming) {
-        if (!t || !t.title || (!t.id && !t.url)) continue;
-        const tid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : '') || (t.id ? String(t.id).trim() : '');
-        const tkey = (t.artist && t.title && typeof getTrackNormalizedKey === 'function') ? getTrackNormalizedKey(t.artist, t.title) : '';
-        if ((tid && seenIds.has(tid)) || (tkey && seenKeys.has(tkey))) continue;
-        if (tid) seenIds.add(tid);
-        if (tkey) seenKeys.add(tkey);
-        fresh.push(t);
-      }
+      const fresh = incoming.filter(track => track?.title && (track.id || track.url))
+        .filter(recommendationFilter(originalQueue));
       if (fresh.length > 0) {
         const startIdx = state.queue.length;
         state.queue.push(...fresh);
@@ -6246,6 +6273,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
 
       const seenPoolKeys = new Set();
       const seenPoolIds = new Set();
+      const allowed = recommendationFilter(waveTracks);
       const pool = favs.filter(t => {
         const id = getTrackCanonicalId(t);
         const key = getTrackNormalizedKey(t.artist, t.title);
@@ -6256,7 +6284,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         if (key && justPlayedKeys.has(key)) return false;
         if (id && seenPoolIds.has(id)) return false;
         if (key && seenPoolKeys.has(key)) return false;
-        if (isTrackBlocked(t) || isArtistBlocked(t.artist)) return false;
+        if (!allowed(t)) return false;
         if (id) seenPoolIds.add(id);
         if (key) seenPoolKeys.add(key);
         return artistKeys(t.artist).some(a => recentArtists.has(a));
@@ -6293,7 +6321,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     playWaveTracks(myWaveCurrentTracks);
   }
 
-  function playWaveTracks(tracks, prepare = false) {
+  function playWaveTracks(tracks, prepare = true) {
     if (!tracks?.length) return;
     const setWavePlayback = () => {
       state.tunedVibe = null;

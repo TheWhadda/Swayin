@@ -6472,7 +6472,14 @@ function bindCoverHoldZoom(wrapEl) {
     el.btnShuffle?.classList.toggle('active', enabled);
   }
 
-  function playCollectionTracks(tracks, context, forceShuffle = false, prepare = false) {
+  function playCollectionTracks(tracks, context, forceShuffle = false, prepare = true, playlistId = null) {
+    if (!tracks?.length) return;
+    // Saved entries can originate in radio or in a manually queued run.
+    tracks = tracks.map(track => {
+      if (!track?._isAutoplay && !track?._userQueued && !track?._playNext && !track?._playNextPriority) return track;
+      const {_isAutoplay, _userQueued, _playNext, _playNextPriority, ...song} = track;
+      return song;
+    });
     if (forceShuffle && !state.isShuffle) setShuffleMode(true);
     // The audio engine shuffles indices. Keep the queue in its original order.
     const first = state.isShuffle && typeof window.smartShuffleList === 'function'
@@ -6481,8 +6488,7 @@ function bindCoverHoldZoom(wrapEl) {
       state.isRadioQueue = false;
       state.queueHistory = [];
     };
-    if (!prepare) resetCollectionPlayback();
-    return playTrack(first, tracks, tracks.indexOf(first), context, null, prepare ? resetCollectionPlayback : null);
+    return playTrack(first, tracks, tracks.indexOf(first), context, null, prepare ? resetCollectionPlayback : null, playlistId);
   }
   window.playCollectionTracks = playCollectionTracks;
 
@@ -9749,6 +9755,7 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   function runKeyboardShortcut(event) {
+    if (event.code === 'Space' && event.target?.closest?.('#quick-search-overlay button')) return false;
     if (event.code === 'Space' && event.target?.matches?.('.btn-row-play, .sp-card-details')) return false;
     if (areShortcutsDisabled()) return false;
     const selectAll = event.code === 'KeyA' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
@@ -9851,7 +9858,7 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   window.addEventListener('keyup', (e) => {
-    if (e.target?.closest?.('#blocked-items-dialog')) return;
+    if (e.target?.closest?.('#blocked-items-dialog') || e.target?.closest?.('#quick-search-overlay button')) return;
     if (!areShortcutsDisabled() && e.code === 'Space' && !isTextInput(e.target) && !e.target?.matches?.('.btn-row-play, .sp-card-details')) {
       e.preventDefault();
     }
@@ -10434,7 +10441,7 @@ function bindCoverHoldZoom(wrapEl) {
       } else if (mode === 'artists') {
         vibeGrid.innerHTML = `<div class="vibe-empty-hint">Follow some artists to see them here</div>`;
       } else {
-        const cachedVibe = (window.HomeCache && window.HomeCache.get('home_vibe')) || safeJson('swayin_my_wave_cache', null)?.tracks;
+        const cachedVibe = readWaveCache()?.tracks;
         if (!cachedVibe || cachedVibe.length === 0) {
           vibeGrid.innerHTML = getWaveSpinnerHtml();
         }
@@ -10696,13 +10703,13 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   async function fetchPersonalVibe(forceRefresh = false) {
-    const cachedVibe = !forceRefresh && ((window.HomeCache && window.HomeCache.get('home_vibe')) || safeJson('swayin_my_wave_cache', null)?.tracks);
-    if (cachedVibe && Array.isArray(cachedVibe) && cachedVibe.length > 0) {
-      renderVibeCards(cachedVibe.filter(t => !isTrackBlocked(t) && !isArtistBlocked(t.artist) && !isTrackFailedOrUnavailable(t) && Boolean(getTrackThumbUrl(t))));
+    const cache = !forceRefresh && readWaveCache();
+    if (cache?.tracks?.length) {
+      state.isHotPicks = cache.isHotPicks;
+      state.hotPicksTitle = cache.hotPicksTitle;
+      renderVibeCards(cache.tracks.filter(t => t && getTrackThumbUrl(t)));
       if (typeof renderSpotifyHome === 'function') renderSpotifyHome();
-      const item = window.HomeCache && window.HomeCache.store && window.HomeCache.store['home_vibe'];
-      const ts = (item && item.ts) ? item.ts : (safeJson('swayin_my_wave_cache', null)?.ts || 0);
-      if (Date.now() - ts < 4 * 3600 * 1000) return true;
+      if (myWaveCurrentTracks.length && Date.now() - cache.ts < 4 * 3600 * 1000) return true;
     }
     return await loadHomePage(forceRefresh);
   }
@@ -10735,7 +10742,7 @@ function bindCoverHoldZoom(wrapEl) {
 
     const vibeGrid = document.getElementById('home-vibe-grid');
     const focusedMeta = document.getElementById('my-wave-focused-meta');
-    const cachedVibe = (window.HomeCache && window.HomeCache.get('home_vibe')) || safeJson('swayin_my_wave_cache', null)?.tracks;
+    const cachedVibe = readWaveCache()?.tracks;
 
     if (!isRefresh && focusedMeta && homeMode === 'wave' && myWaveCurrentTracks.length === 0 && (!cachedVibe || cachedVibe.length === 0)) {
       focusedMeta.innerHTML = `
@@ -10752,8 +10759,9 @@ function bindCoverHoldZoom(wrapEl) {
     try {
       const profile = await computeTasteProfile();
       const vibePayload = {
-        history: (state.history || []).slice(0, 30),
-        favorites: (state.favorites || []).slice(0, 25),
+        scope: 'home',
+        history: (state.history || []).slice(0, 30).filter(recommendationFilter()),
+        favorites: (state.favorites || []).slice(0, 25).filter(recommendationFilter()),
         platform: 'youtube',
         limit: 10,
         clientProfile: profile,
@@ -10773,39 +10781,18 @@ function bindCoverHoldZoom(wrapEl) {
 
         const data = await res.json();
         if (data && data.success && Array.isArray(data.tracks) && data.tracks.length > 0) {
-          const seenIds = new Set();
-          const seenKeys = new Set();
-          for (const t of data.tracks) {
-            if (isTrackBlocked(t) || isArtistBlocked(t.artist) || isTrackFailedOrUnavailable(t) || !getTrackThumbUrl(t)) continue;
-            const cid = getTrackCanonicalId(t);
-            const nkey = getTrackNormalizedKey(t.artist, t.title);
-            if (!seenIds.has(cid) && !seenKeys.has(nkey)) {
-              seenIds.add(cid);
-              seenKeys.add(nkey);
-              uniqueTracks.push(t);
-            }
-          }
-          if (uniqueTracks.length > 0) {
-            state.vibeTracks = filterPickedTracks(uniqueTracks);
-            try { localStorage.setItem('swayin_my_wave_cache', JSON.stringify({ ts: Date.now(), tracks: state.vibeTracks })); } catch (_) {}
-            if (window.HomeCache) {
-              window.HomeCache.set('home_vibe', uniqueTracks);
-            }
-          }
+          uniqueTracks = data.tracks.filter(t => t && getTrackThumbUrl(t)).filter(recommendationFilter());
         }
       } catch (_) {}
 
-      state.isHotPicks = false;
-      state.hotPicksTitle = '';
-
+      let chartTitle = '';
       if (uniqueTracks.length === 0) {
         try {
           const hotRes = await fetch(`http://127.0.0.1:${state.serverPort}/api/hot?limit=12`);
           const hotData = await hotRes.json();
           if (hotData && hotData.success && Array.isArray(hotData.tracks) && hotData.tracks.length > 0) {
-            uniqueTracks = hotData.tracks.filter(t => !isTrackBlocked(t) && !isArtistBlocked(t.artist) && !isTrackFailedOrUnavailable(t) && Boolean(getTrackThumbUrl(t)));
-            state.isHotPicks = true;
-            state.hotPicksTitle = hotData.title || `Hot picks ${new Date().getFullYear()}`;
+            uniqueTracks = hotData.tracks.filter(t => t && getTrackThumbUrl(t)).filter(recommendationFilter());
+            chartTitle = hotData.title || t('Popular now');
           }
         } catch (_) {}
       }
@@ -10818,7 +10805,7 @@ function bindCoverHoldZoom(wrapEl) {
             if (vibeGrid) {
               vibeGrid.innerHTML = `
                 <div class="my-wave-retry-container" style="display: flex; align-items: center; justify-content: center; gap: 8px; margin: auto; padding: 24px; color: var(--md-sys-color-on-surface-variant); font-size: 14px;">
-                  <span>Couldn't load recommendations</span>
+                  <span>${t('Could not load recommendations. Try refreshing.')}</span>
                   <button class="btn-icon-pill" id="btn-retry-vibe" title="Retry" aria-label="Retry" style="width: 32px; height: 32px;">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                   </button>
@@ -10838,13 +10825,11 @@ function bindCoverHoldZoom(wrapEl) {
         return false;
       }
 
-      if (!state.isHotPicks) uniqueTracks = blendFavoritesIntoWave(uniqueTracks);
-      uniqueTracks = uniqueTracks.filter(t => !isTrackBlocked(t) && !isArtistBlocked(t.artist) && !isTrackFailedOrUnavailable(t) && Boolean(getTrackThumbUrl(t)));
-      setPickedWave(uniqueTracks);
-      try { localStorage.setItem('swayin_my_wave_cache', JSON.stringify({ ts: Date.now(), tracks: state.vibeTracks })); } catch (_) {}
-      if (window.HomeCache) {
-        window.HomeCache.set('home_vibe', uniqueTracks);
-      }
+      state.isHotPicks = !!chartTitle;
+      state.hotPicksTitle = chartTitle;
+      if (!chartTitle) uniqueTracks = blendFavoritesIntoWave(uniqueTracks);
+      setPickedWave(uniqueTracks.filter(t => t && getTrackThumbUrl(t)));
+      saveWaveCache();
       currentWaveFocusedIndex = 0;
       if (typeof renderMadeForYou === 'function') renderMadeForYou();
       if (homeMode === 'wave') {
@@ -10875,7 +10860,7 @@ function bindCoverHoldZoom(wrapEl) {
           if (vibeGrid) {
             vibeGrid.innerHTML = `
               <div class="my-wave-retry-container" style="display: flex; align-items: center; justify-content: center; gap: 8px; margin: auto; padding: 24px; color: var(--md-sys-color-on-surface-variant); font-size: 14px;">
-                <span>Couldn't load recommendations</span>
+                <span>${t('Could not load recommendations. Try refreshing.')}</span>
                 <button class="btn-icon-pill" id="btn-retry-vibe" title="Retry" aria-label="Retry" style="width: 32px; height: 32px;">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                 </button>
@@ -16473,12 +16458,13 @@ function bindCoverHoldZoom(wrapEl) {
         </div>
       </div>
     `;
-    document.body.appendChild(banner);
+    document.getElementById('vibe-panel').after(banner);
     banner.querySelector('#btn-recap-pc-later').addEventListener('click', () => {
-      dismissRecapInvite(true);
+      banner.classList.add('deferred');
+      banner.querySelector('#btn-recap-pc-watch').focus();
     });
     banner.querySelector('#btn-recap-pc-watch').addEventListener('click', () => {
-      dismissRecapInvite(true);
+      banner.classList.add('hidden');
       openSwayinRecapStory(recapActivePeriod);
     });
     return banner;
@@ -16486,8 +16472,12 @@ function bindCoverHoldZoom(wrapEl) {
 
   function showRecapInvite(period = 'monthly') {
     recapActivePeriod = period === 'yearly' ? 'yearly' : 'monthly';
-    markRecapPeriodSeen(recapActivePeriod);
     const banner = ensureRecapInviteBannerPC();
+    if (typeof t === 'function') {
+      banner.querySelector('.swayin-recap-title').textContent = t('Your Swayin Recap is here');
+      banner.querySelector('#btn-recap-pc-later').textContent = t('Later');
+      banner.querySelector('#btn-recap-pc-watch').textContent = t('Watch');
+    }
     const periodEl = banner.querySelector('#swayin-recap-pc-period');
     const subEl = banner.querySelector('#swayin-recap-pc-sub');
     if (periodEl) {
@@ -16496,57 +16486,27 @@ function bindCoverHoldZoom(wrapEl) {
     if (subEl) {
       subEl.textContent = typeof t === 'function' ? t('See your top tracks, artists, and presets.') : 'See your top tracks, artists, and presets.';
     }
+    banner.classList.remove('deferred');
     banner.classList.remove('hidden');
-    requestAnimationFrame(() => banner.classList.add('visible'));
   }
   window.showRecapInvite = showRecapInvite;
-
-  function dismissRecapInvite(markSeen = true) {
-    if (markSeen) {
-      markRecapPeriodSeen(recapActivePeriod);
-    }
-    const banner = document.getElementById('swayin-recap-pc-banner');
-    if (banner) {
-      banner.classList.remove('visible');
-      setTimeout(() => banner.classList.add('hidden'), 220);
-    }
-  }
 
   function closeSwayinRecapStory() {
     const overlay = document.getElementById('swayin-recap-story-overlay');
     if (!overlay) return;
     overlay.remove();
-    if (!overlay.dataset.played) return;
-    if (el.nativeAudio) {
-      el.nativeAudio.muted = false;
-      try {
-        el.nativeAudio.pause();
-        el.nativeAudio.currentTime = 0;
-        el.nativeAudio.removeAttribute('src');
-        el.nativeAudio.load();
-      } catch (_) {}
-    }
-    if (typeof window.stopAndResetPlayback === 'function') {
-      window.stopAndResetPlayback();
-    } else {
-      state.currentTrack = null;
-      state.isPlaying = false;
-      state.isLoadingTrack = false;
-      document.body.classList.remove('is-playing');
-      if (typeof updateNowPlayingUI === 'function') updateNowPlayingUI(null);
-      if (typeof updatePlayPauseButton === 'function') updatePlayPauseButton(false, false);
-    }
+    overlay.recapPreview.stop();
   }
   window.closeSwayinRecapStory = closeSwayinRecapStory;
 
   async function openSwayinRecapStory(period = 'monthly') {
-    const existing = document.getElementById('swayin-recap-story-overlay');
-    if (existing) existing.remove();
+    closeSwayinRecapStory();
     markRecapPeriodSeen(period);
     recapActivePeriod = period;
     const overlay = document.createElement('div');
     overlay.id = 'swayin-recap-story-overlay';
     overlay.className = 'swayin-recap-story-overlay';
+    overlay.recapPreview = createTrackPreview();
 
     const iframe = document.createElement('iframe');
     iframe.id = 'swayin-recap-iframe';
@@ -16570,6 +16530,8 @@ function bindCoverHoldZoom(wrapEl) {
     if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
     const iframe = document.getElementById('swayin-recap-iframe');
     if (!iframe || e.source !== iframe.contentWindow) return;
+    const overlay = document.getElementById('swayin-recap-story-overlay');
+    if (!overlay) return;
     if (data.type === 'swayin-recap-ready') {
       const stats = typeof window.computeRecapStats === 'function' ? window.computeRecapStats(recapActivePeriod) : null;
       if (iframe && iframe.contentWindow && stats) {
@@ -16577,8 +16539,7 @@ function bindCoverHoldZoom(wrapEl) {
       }
     } else if (data.type === 'swayin-recap-play') {
       const tr = data.track;
-      if (tr && typeof window.playTrack === 'function') {
-        document.getElementById('swayin-recap-story-overlay').dataset.played = 'true';
+      if (tr) {
         const matchFromHist = (state.history || []).find(h => h &&
           ((tr.id && (h.id === tr.id || getTrackCanonicalId(h) === tr.id)) ||
            (h.title === tr.title && h.artist === tr.artist)));
@@ -16591,60 +16552,12 @@ function bindCoverHoldZoom(wrapEl) {
           url: tr.url || '',
           platform: tr.platform || state.platform || 'ytmusic'
         };
-        const audio = el.nativeAudio;
-        const seekRatio = (typeof data.progress === 'number' && data.progress > 0 && data.progress < 1) ? data.progress : 0.45;
-        const wantsMidSeek = data.seekMiddle !== false;
-        const bindRecapMidSeek = audio => {
-          if (!audio) return;
-          if (audio._recapSeekHandler) {
-            audio.removeEventListener('loadedmetadata', audio._recapSeekHandler);
-            audio.removeEventListener('canplay', audio._recapSeekHandler);
-            audio._recapSeekHandler = null;
-          }
-          const onReady = () => {
-            if (el.nativeAudio !== audio || !isSameTrack(state.currentTrack, target)) {
-              audio.removeEventListener('loadedmetadata', onReady);
-              audio.removeEventListener('canplay', onReady);
-              audio._recapSeekHandler = null;
-              return;
-            }
-            if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
-            audio.currentTime = Math.floor(audio.duration * seekRatio);
-            if (audio._recapSeekHandler) {
-              audio.removeEventListener('loadedmetadata', audio._recapSeekHandler);
-              audio.removeEventListener('canplay', audio._recapSeekHandler);
-              audio._recapSeekHandler = null;
-            }
-          };
-          if (Number.isFinite(audio.duration) && audio.duration > 0) onReady();
-          else {
-            audio._recapSeekHandler = onReady;
-            audio.addEventListener('loadedmetadata', onReady);
-            audio.addEventListener('canplay', onReady);
-          }
-        };
-
-        if (!state.currentTrack || !isSameTrack(state.currentTrack, target)) {
-          window.playTrack(target, [target], 0, 'recap').then(started => {
-            if (started && wantsMidSeek) bindRecapMidSeek(el.nativeAudio);
-          });
-        } else {
-          if ((data.seekMiddle || typeof data.progress === 'number') && audio) {
-            if (Number.isFinite(audio.duration) && audio.duration > 0) {
-              audio.currentTime = Math.floor(audio.duration * seekRatio);
-            } else {
-              bindRecapMidSeek(audio);
-            }
-          }
-          if (audio && audio.paused && typeof window.playSmooth === 'function') {
-            window.playSmooth();
-          }
-        }
+        const progress = Number(data.progress);
+        const seekRatio = data.seekMiddle === false ? 0 : (progress > 0 && progress < 1 ? progress : 0.45);
+        overlay.recapPreview.start(target, {seekRatio});
       }
     } else if (data.type === 'swayin-recap-mute') {
-      if (el.nativeAudio) {
-        el.nativeAudio.muted = Boolean(data.muted);
-      }
+      overlay.recapPreview.setMuted(data.muted);
     } else if (data.type === 'swayin-recap-close') {
       closeSwayinRecapStory();
     }
@@ -16811,6 +16724,16 @@ function bindCoverHoldZoom(wrapEl) {
   function renderQuickSearchResults() {
     const resultsHost = getQuickSearchResultsHost();
     if (!resultsHost) return;
+    const active = document.activeElement;
+    if (active && resultsHost.contains(active)) {
+      // Late results and filter changes replace the buttons, including the focused one.
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        const match = [...resultsHost.querySelectorAll('button')].find(btn => btn.value === active.value);
+        const input = document.getElementById('quick-search-input');
+        (match || input)?.focus();
+      });
+    }
     if (!quickSearchState.query) {
       resultsHost.classList.add('hidden');
       resultsHost.innerHTML = '';
@@ -16834,6 +16757,7 @@ function bindCoverHoldZoom(wrapEl) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'qs-chip' + (quickSearchState.filter === ch.key ? ' active' : '');
+      btn.value = 'filter:' + ch.key;
       btn.textContent = ch.label;
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -16851,6 +16775,7 @@ function bindCoverHoldZoom(wrapEl) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'qs-platform-chip' + (activeQsPlat === p.key ? ' active' : '');
+      btn.value = 'platform:' + p.key;
       btn.setAttribute('data-platform', p.key);
       btn.innerHTML = p.iconHtml;
       const lbl = typeof t === 'function' ? t(p.label) : p.label;
@@ -16907,6 +16832,7 @@ function bindCoverHoldZoom(wrapEl) {
       const visible = filter === 'all' ? ordered.slice(0, limit) : ordered;
       visible.forEach((item, index) => {
         const row = renderRow(item, index, ordered);
+        row.value = label + ':' + (item.id || item.url || JSON.stringify([item.name, item.artist, item.title]));
         renderedCount++;
         if (filter === 'all' && index < exactCount) {
           (label === 'Songs' ? exactTracks : exactOthers).push(row);
@@ -16927,7 +16853,8 @@ function bindCoverHoldZoom(wrapEl) {
     const showArtists = (filter === 'all' || filter === 'artists') && quickSearchState.artists.length > 0;
     if (showArtists) {
       renderSection('Artists', quickSearchState.artists, 3, (artist) => {
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-artist';
         row.innerHTML = `
           <div class="qs-thumb round">
@@ -16954,7 +16881,8 @@ function bindCoverHoldZoom(wrapEl) {
         const thumb = typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(tr) : (tr.thumbnail || tr.cover || '');
         const explicit = typeof isTrackExplicit === 'function' && isTrackExplicit(tr);
         const durText = tr.duration && typeof formatDuration === 'function' ? formatDuration(tr.duration) : '';
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-track';
         row.innerHTML = `
           <div class="qs-thumb">
@@ -16985,7 +16913,8 @@ function bindCoverHoldZoom(wrapEl) {
     if (showAlbums) {
       renderSection('Albums', quickSearchState.albums, 4, (alb) => {
         const sub = alb.year ? `${alb.artist || ''} · ${alb.year}` : (alb.artist || (typeof t === 'function' ? t('Album') : 'Album'));
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-album';
         row.innerHTML = `
           <div class="qs-thumb">
@@ -17009,7 +16938,8 @@ function bindCoverHoldZoom(wrapEl) {
     if (showPlaylists) {
       renderSection('Playlists', quickSearchState.playlists, 4, (pl) => {
         const sub = pl.author ? `By ${pl.author}` : (pl.trackCount ? `${pl.trackCount} songs` : 'Playlist');
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-playlist';
         row.innerHTML = `
           <div class="qs-thumb">
@@ -17286,6 +17216,7 @@ function bindCoverHoldZoom(wrapEl) {
       });
     }
 
+    quickSearchState.returnFocus = document.activeElement;
     quickSearchState.open = true;
     overlay.classList.remove('hidden');
     if (typeof syncSearchShortcutBadges === 'function') syncSearchShortcutBadges();
@@ -17346,6 +17277,11 @@ function bindCoverHoldZoom(wrapEl) {
       overlay.classList.add('hidden');
     }
     if (input) input.blur();
+    const previousFocus = quickSearchState.returnFocus;
+    quickSearchState.returnFocus = null;
+    if (previousFocus?.isConnected && previousFocus !== el.searchInput && previousFocus !== document.body) {
+      previousFocus.focus({preventScroll:true});
+    } else document.getElementById('search-icon-btn')?.focus({preventScroll:true});
     if (typeof syncSearchShortcutBadges === 'function') syncSearchShortcutBadges();
   }
 
@@ -17357,9 +17293,6 @@ function bindCoverHoldZoom(wrapEl) {
     }
   }
 
-  function submitQuickSearch() {
-    return;
-  }
 
   function initCompactRailTooltips() {
     if (window.__swayinCompactRailTooltipsInit) return;
@@ -17494,6 +17427,17 @@ function bindCoverHoldZoom(wrapEl) {
     const historyHost = el.quickSearchHistory || document.getElementById('quick-search-history');
     const resultsHost = getQuickSearchResultsHost();
     if (!overlay || !input) return;
+    containDialogFocus(overlay);
+    overlay.addEventListener('keydown', event => {
+      if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+      const rows = [...overlay.querySelectorAll('.qs-row')];
+      if (!rows.length) return;
+      const current = rows.indexOf(document.activeElement);
+      const next = current + (event.key === 'ArrowDown' ? 1 : -1);
+      event.preventDefault();
+      event.stopPropagation();
+      (current < 0 && next < 0 ? rows.at(-1) : rows[next] || input).focus();
+    });
 
     const topBadge = document.getElementById('search-shortcut-badge');
     const qsBadge = document.getElementById('quick-search-shortcut-badge');
@@ -17581,6 +17525,8 @@ function bindCoverHoldZoom(wrapEl) {
       if (e.key === 'Enter' || e.code === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
+        if (quickSearchState.debounceTimer) scheduleQuickSearch(input.value, true);
+        else overlay.querySelector('.qs-row')?.click();
       } else if (e.key === 'Escape' || e.code === 'Escape') {
         e.preventDefault();
         e.stopPropagation();

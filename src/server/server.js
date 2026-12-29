@@ -1077,7 +1077,7 @@ function parseDurationSeconds(str) {
 }
 
 function isSpamOrUnofficial(title, duration, channelName = '') {
-  if (duration && (duration < 90 || duration > 420)) return true;
+  if (duration && (duration < 30 || duration > 720)) return true;
 
   const t = (title || '').toLowerCase();
   const c = (channelName || '').toLowerCase();
@@ -1085,8 +1085,7 @@ function isSpamOrUnofficial(title, duration, channelName = '') {
 
   const nonMusicWordPatterns = [
     /\blecture\b/i,
-    /\btalk\b/i,
-    /\bconversation\b/i,
+    /\b(?:talk show|ted talk|artist talk|talk with)\b/i,
     /\bin conversation\b/i,
     /\bacademy\b/i,
     /\bmasterclass\b/i,
@@ -1096,7 +1095,7 @@ function isSpamOrUnofficial(title, duration, channelName = '') {
     /\bexplained\b/i,
     /\bhistory of\b/i,
     /\bhow to\b/i,
-    /\bnews\b/i,
+    /\b(?:breaking news|news report|news update)\b/i,
     /\blive stream\b/i,
     /\blivestream\b/i,
     /\bfull concert\b/i,
@@ -1152,70 +1151,50 @@ function safeJsonParse(value, fallback) {
 }
 
 function getTitleOnlyKey(title) {
-  return tokenizeSearch(String(title || '')).join(' ');
+  // Keep the renderer's spelling, including accents and Cyrillic й, in exclusion keys.
+  return String(title || '').toLowerCase().replace(/ё/g, 'е')
+    .replace(/\s*\([^)]*official[^)]*\)/gi, '')
+    .replace(/\s*\[[^\]]*(?:official|video|audio|remaster(?:ed)?|lyrics?|visualizer)[^\]]*\]/gi, '')
+    .replace(/\s*\([^)]*(video|audio|remaster(ed)?|lyrics?|visualizer)[^)]*\)/gi, '')
+    .replace(/\b(?:feat\.?|ft\.?)\s+[^(\[-]+/gi, '')
+    .replace(/\s*\((feat\.?|ft\.?)[^)]*\)/gi, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function getTrackNormalizedKey(artist, title) {
-  let a = String(artist || '').replace(/ё/gi, 'е');
-  a = a.replace(/-\s*topic\b/gi, '')
-       .replace(/\b(vevo|official|records|topic)\b/gi, '');
-  const parts = a.split(/[,;&\/]|\s+(?:feat\.?|ft\.?|with|x|×)\s+/i);
-  a = (parts.find(p => p.trim().length > 0) || '').trim().toLowerCase();
-  a = a.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
-  const t = getTitleOnlyKey(String(title || '').replace(/ё/gi, 'е'));
+  const a = getNormalizedPrimaryArtist(artist);
+  const t = getTitleOnlyKey(title);
   return `${a}::${t}`;
 }
 
 const YTM_CLIENT_VERSION = '1.20250101.01.00';
 
 function getCoreTitleRoot(title) {
-  let t = String(title || '').toLowerCase().replace(/ё/gi, 'е');
-  t = t.replace(/\s*(feat\.?|ft\.?)\s+[^(\[-]+/gi, ' ');
-  t = t.replace(/\([^)]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' ');
-  t = t.replace(/\b(slowed|reverb|sped\s+up|speed\s+up|nightcore|remix|edit|version|prod|feat|ft|official|audio|video|lyrics)\b/gi, ' ');
-  t = t.replace(/[^\p{L}\p{N}\s]/gu, ' ');
-  return t.replace(/\s+/g, ' ').trim();
+  // Remove release markers without losing meaningful subtitles or shared words.
+  if (/\b(live|acoustic|unplugged)\b/i.test(title)) return getTitleOnlyKey(title);
+  return getTitleOnlyKey(String(title || '')
+    .replace(/\([^)]*\b(?:slowed|reverb|spe(?:d|ed)\s+up|nightcore|remix|edit|version)\b[^)]*\)/gi, '')
+    .replace(/\s+[-–—]\s+[^-–—]*\b(?:remaster(?:ed)?|remix|edit|version|official|audio|video|lyrics)\b.*$/i, '')
+    .replace(/\s+(?:remaster(?:ed)?|remix|edit|version|slowed|nightcore)$/i, ''));
 }
 
 function getNormalizedPrimaryArtist(artist) {
-  let a = String(artist || '').replace(/ё/gi, 'е');
-  a = a.replace(/-\s*topic\b/gi, '')
-       .replace(/\b(vevo|official|records|topic)\b/gi, '');
-  const parts = a.split(/[,;&\/]|\s+(?:feat\.?|ft\.?|with|x|×)\s+/i);
-  a = (parts.find(p => p.trim().length > 0) || '').trim().toLowerCase();
-  return a.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+  const clean = String(artist || '').toLowerCase().replace(/ё/g, 'е')
+    .replace(/\s*-\s*topic|vevo|records|official/gi, '');
+  return clean.split(/\s+(?:feat\.?|ft\.?)\s+/i)[0]
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function getVariantKey(track) {
+  const artist = getNormalizedPrimaryArtist(track?.artist);
+  const root = getCoreTitleRoot(track?.title);
+  return artist && root ? artist + '::' + root : '';
 }
 
 function isDuplicateOrVariantTrack(a, b) {
-  if (!a || !b) return false;
-  const artA = getNormalizedPrimaryArtist(a.artist);
-  const artB = getNormalizedPrimaryArtist(b.artist);
-  if (!artA || !artB || artA !== artB) return false;
-
-  const rA = getCoreTitleRoot(a.title);
-  const rB = getCoreTitleRoot(b.title);
-  if (!rA || !rB) return false;
-  if (rA === rB) return true;
-
-  const minLen = Math.min(rA.length, rB.length);
-  if (minLen >= 6 && (rA.includes(rB) || rB.includes(rA))) return true;
-
-  const tokensA = rA.split(' ').filter(Boolean);
-  const tokensB = rB.split(' ').filter(Boolean);
-  if (!tokensA.length || !tokensB.length) return false;
-
-  const setA = new Set(tokensA);
-  const setB = new Set(tokensB);
-  let common = 0;
-  for (const tok of setA) {
-    if (setB.has(tok)) common++;
-  }
-  const maxTokens = Math.max(setA.size, setB.size);
-  if (maxTokens > 0 && (common / maxTokens) >= 0.65) return true;
-  const dice = (2 * common) / (setA.size + setB.size);
-  if (dice >= 0.65) return true;
-
-  return false;
+  if (a?.id && a.id === b?.id) return true;
+  const key = getVariantKey(a);
+  return !!key && key === getVariantKey(b);
 }
 
 function normalizeTrack(track) {
@@ -1245,6 +1224,17 @@ function normalizeArtistName(name) {
     .toLowerCase();
 }
 
+function artistCredits(artist) {
+  const raw = stripYoutubeTopic(String(artist || '')).replace(/ё/gi, 'е');
+  const parts = raw.split(/[,;&]|\s+(?:feat\.?|ft\.?|with|x|×|\/)\s+/i);
+  if (parts.length > 1) parts.push(raw);
+  return parts.map(part => normalizeArtistName(part.replace(/vevo\s*$/i, ''))).filter(Boolean);
+}
+
+function matchesArtist(artist, names) {
+  return artistCredits(artist).some(name => names.has(name));
+}
+
 function trackFingerprint(track) {
   const clean = normalizeTrack(track);
   if (!clean) return '';
@@ -1270,8 +1260,23 @@ function cleanSearchResults(tracks, query) {
     });
 }
 
-const recentlyRecommendedTrackIds = new Set();
-const recentlyRecommendedKeys = new Set();
+const vibeHistory = new Map();
+
+function rememberVibeTracks(scope, tracks) {
+  if (!tracks.length) return;
+  const recent = vibeHistory.get(scope) || { ids: new Set(), keys: new Set() };
+  for (const track of tracks) {
+    const key = getTrackNormalizedKey(track.artist, track.title);
+    for (const [set, value] of [[recent.ids, track.id], [recent.keys, key]]) {
+      set.delete(value);
+      set.add(value);
+      if (set.size > 100) set.delete(set.values().next().value);
+    }
+  }
+  vibeHistory.delete(scope);
+  vibeHistory.set(scope, recent);
+  boundMap(vibeHistory, 100);
+}
 
 function normalizeSoundCloudUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return rawUrl;
@@ -1826,6 +1831,17 @@ function buildDiscoveryQueries(profile, seeds = []) {
   return shuffled.slice(0, 4);
 }
 
+function excludedFromVibe(track, key, heardKeys, avoid) {
+  if (avoid?.ids?.has(track.id) || avoid?.keys?.has(key)) return true;
+  if (avoid?.artists?.size && matchesArtist(track.artist, avoid.artists)) return true;
+  if (!heardKeys?.size) return false;
+  for (const candidate of [key, getVariantKey(track)]) {
+    const durations = heardKeys.get(candidate);
+    if (durations?.some(sec => !sec || !track.duration || Math.abs(track.duration - sec) <= 2)) return true;
+  }
+  return false;
+}
+
 function scoreDiscoveryCandidate(track, profile, heardKeys, heardIds, avoid) {
   const normalized = normalizeTrack(track);
   if (!normalized) return null;
@@ -1835,28 +1851,9 @@ function scoreDiscoveryCandidate(track, profile, heardKeys, heardIds, avoid) {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(normalized.id)) return null;
 
   if (heardIds && heardIds.has(normalized.id)) return null;
-  if (key && heardKeys && heardKeys.has(key)) return null;
-  if (heardKeys && (heardKeys instanceof Set || Array.isArray(heardKeys))) {
-    for (const hk of heardKeys) {
-      const idx = hk.indexOf('::');
-      if (idx !== -1) {
-        if (isDuplicateOrVariantTrack(normalized, { artist: hk.slice(0, idx), title: hk.slice(idx + 2) })) {
-          return null;
-        }
-      }
-    }
-  }
-  if (recentlyRecommendedTrackIds && recentlyRecommendedTrackIds.has(normalized.id)) return null;
-  if (key && recentlyRecommendedKeys && recentlyRecommendedKeys.has(key)) return null;
+  if (excludedFromVibe(normalized, key, heardKeys, avoid)) return null;
 
-  const candArtist = normalizeArtistName(normalized.artist);
-  if (avoid) {
-    if (avoid.ids instanceof Set && avoid.ids.has(normalized.id)) return null;
-    if (avoid.keys instanceof Set && key && avoid.keys.has(key)) return null;
-    if (avoid.artists instanceof Set && candArtist && avoid.artists.has(candArtist)) return null;
-  }
-
-  if (typeof normalized.duration !== 'number' || normalized.duration <= 0 || normalized.duration > 720) return null;
+  if (!Number.isFinite(normalized.duration) || normalized.duration <= 0) return null;
   if (isSpamOrUnofficial(normalized.title, normalized.duration, normalized.artist)) return null;
 
   if (!normalized.thumbnail) {
@@ -1879,23 +1876,10 @@ function scoreDiscoveryCandidate(track, profile, heardKeys, heardIds, avoid) {
     score += 2.0;
   }
 
-  const topArtists = (profile?.topArtists || []).map(a => typeof a === 'string' ? a : a?.name).filter(Boolean);
-  if (topArtists.some(a => {
-    const na = normalizeArtistName(a);
-    if (candArtist && na) return candArtist.includes(na) || na.includes(candArtist);
-    return normalized.artist && a && normalized.artist.toLowerCase().includes(String(a).toLowerCase());
-  })) {
-    score += 4.0;
-  }
-
-  const seedArtists = (profile?.seedArtists || []).map(a => typeof a === 'string' ? a : (a?.artist || a?.name)).filter(Boolean);
-  if (seedArtists.some(a => {
-    const na = normalizeArtistName(a);
-    if (candArtist && na) return candArtist.includes(na) || na.includes(candArtist);
-    return normalized.artist && a && normalized.artist.toLowerCase().includes(String(a).toLowerCase());
-  })) {
-    score += 3.0;
-  }
+  const topArtists = new Set((profile?.topArtists || []).flatMap(a => artistCredits(a?.name || a)));
+  const seedArtists = new Set((profile?.seedArtists || []).flatMap(a => artistCredits(a?.artist || a?.name || a)));
+  if (matchesArtist(normalized.artist, topArtists)) score += 4.0;
+  if (matchesArtist(normalized.artist, seedArtists)) score += 3.0;
 
   score += Math.random() * 0.15;
 
@@ -1967,15 +1951,7 @@ async function dzArtistId(name) {
       const url = `https://api.deezer.com/search/artist?q=${encodeURIComponent(name.trim())}&limit=5`;
       const data = await httpGetJson(url, 6000);
       const artists = Array.isArray(data?.data) ? data.data : [];
-      let match = clean ? artists.find(a => normalizeArtistName(a?.name) === clean) : artists.find(a => String(a?.name || '').toLowerCase().includes(name.trim().toLowerCase()));
-      if (!match && artists[0]) {
-        const firstNorm = normalizeArtistName(artists[0].name);
-        if (clean && firstNorm.includes(clean)) {
-          match = artists[0];
-        } else if (!clean && String(artists[0].name || '').toLowerCase().includes(name.trim().toLowerCase())) {
-          match = artists[0];
-        }
-      }
+      const match = artists.find(a => (normalizeArtistName(a?.name) || String(a?.name || '').trim().toLowerCase()) === cacheKey);
       const id = match?.id ? String(match.id) : null;
       dzArtistIdCache.set(cacheKey, { id, expires: Date.now() + 24 * 3600 * 1000 });
       return id;
@@ -2109,16 +2085,15 @@ async function ytmNextRequest(reqBody, timeoutMs = 6000) {
 
 const ytMixCache = new Map();
 
-async function ytMixTracks(seed) {
+async function ytMixTracks(seed, scope, refresh) {
   if (!seed || (!seed.artist && !seed.title)) return [];
   const cleanArtist = stripYoutubeTopic(seed.artist || '').trim();
   const cleanTitle = String(seed.title || '').trim();
   if (!cleanArtist && !cleanTitle) return [];
-  const cacheKey = `${cleanArtist}::${cleanTitle}`.toLowerCase();
-  if (!cacheKey || cacheKey === '::') return [];
+  const cacheKey = JSON.stringify([scope, seed.id, cleanArtist.toLowerCase(), cleanTitle.toLowerCase()]);
 
   const cached = ytMixCache.get(cacheKey);
-  if (cached && Date.now() < cached.expires) {
+  if (!refresh && cached && Date.now() < cached.expires) {
     return cached.tracks;
   }
   if (cached?.promise) {
@@ -2230,39 +2205,62 @@ async function ytMixTracks(seed) {
     }
   })();
   ytMixCache.set(cacheKey, { expires: 0, promise: lookupPromise });
+  boundMap(ytMixCache, 200);
   return lookupPromise;
 }
 
-async function gatherCandidates(seeds) {
-  const seedList = (Array.isArray(seeds) ? seeds : []).slice(0, 4);
-  const perSeed = await Promise.all(seedList.map(async (seed) => {
-    const weight = Number(seed?.weight) || 1;
-    const [ytmix, dzRel, dzRad] = await Promise.all([
-      ytMixTracks(seed).catch(() => []),
-      dzRelatedTracks(seed?.artist).catch(() => []),
-      dzRadioTracks(seed?.artist).catch(() => [])
+// Preserve input order, even when a slower job completes after lower-ranked ones.
+// The workers only collect values. The request owns all recommendation history writes.
+async function collectVibeResults(jobs, deadline, concurrency = jobs.length, limit = jobs.length) {
+  if (!jobs.length || Date.now() >= deadline) return [];
+  let next = 0;
+  let target = Math.min(jobs.length, limit);
+  let closed = false;
+  const results = [];
+  async function worker() {
+    while (!closed && next < target && Date.now() < deadline) {
+      const index = next++;
+      let value;
+      try {
+        value = await jobs[index]();
+      } catch (_) {
+        // A failed lookup does not invalidate the other providers or candidates.
+      }
+      if (closed) return;
+      if (value) results[index] = value;
+      else if (target < jobs.length) target++; // Only fetch a replacement for a missed slot.
+    }
+  }
+
+  let timer;
+  try {
+    await Promise.race([
+      Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker)),
+      new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })
     ]);
-    const list = [];
-    (ytmix || []).forEach(t => {
-      list.push({ ...t, source: 'ytmix', match: (Number(t.match) || 0.7) * 1.3, seedWeight: weight });
-    });
-    (dzRel || []).forEach(t => {
-      list.push({ ...t, source: 'related', seedWeight: weight });
-    });
-    (dzRad || []).forEach(t => {
-      list.push({ ...t, source: 'dzradio', seedWeight: weight });
-    });
-    return list;
-  }));
-  return perSeed.flat();
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+  }
+  return results.filter(Boolean);
+}
+
+async function gatherCandidates(seeds, deadline, scope, refresh) {
+  const jobs = [];
+  for (const seed of seeds.slice(0, 4)) {
+    const seedWeight = Number(seed?.weight) || 1;
+    jobs.push(
+      async () => (await ytMixTracks(seed, scope, refresh)).map(t => ({
+        ...t, source: 'ytmix', match: (Number(t.match) || 0.7) * 1.3, seedWeight
+      })),
+      async () => (await dzRelatedTracks(seed?.artist)).map(t => ({ ...t, source: 'related', seedWeight })),
+      async () => (await dzRadioTracks(seed?.artist)).map(t => ({ ...t, source: 'dzradio', seedWeight }))
+    );
+  }
+  return (await collectVibeResults(jobs, deadline)).flat();
 }
 
 function rankCandidates(cands, profile, heardKeys, avoid, limit = 10) {
-  const avoidKeys = avoid?.keys instanceof Set ? avoid.keys : new Set();
-  const avoidArtists = avoid?.artists instanceof Set ? avoid.artists : new Set();
-  const avoidIds = avoid?.ids instanceof Set ? avoid.ids : new Set();
-  const heardKeySet = heardKeys instanceof Set ? heardKeys : new Set();
-
   const grouped = new Map();
   for (const c of (cands || [])) {
     if (c && (c.platform === 'youtube' || c.source === 'ytmix' || !c.platform)) {
@@ -2271,26 +2269,9 @@ function rankCandidates(cands, profile, heardKeys, avoid, limit = 10) {
     const artist = c.artist || '';
     const title = c.title || '';
     const key = getTrackNormalizedKey(artist, title);
-    if (!key) continue;
-    if (heardKeySet.has(key)) continue;
-    if (c.id && avoidIds.has(c.id)) continue;
-    if (recentlyRecommendedKeys && recentlyRecommendedKeys.has(key)) continue;
-    if (avoidKeys.has(key)) continue;
+    if (!key || excludedFromVibe(c, key, heardKeys, avoid)) continue;
 
     const normArtist = normalizeArtistName(artist);
-    if (avoidArtists.has(normArtist)) continue;
-
-    let isHeardDup = false;
-    for (const hk of heardKeySet) {
-      const idx = hk.indexOf('::');
-      if (idx !== -1) {
-        if (isDuplicateOrVariantTrack(c, { artist: hk.slice(0, idx), title: hk.slice(idx + 2) })) {
-          isHeardDup = true;
-          break;
-        }
-      }
-    }
-    if (isHeardDup) continue;
 
     const weight = Number(c.seedWeight) || 1;
     const match = Number(c.match) || 0.5;
@@ -2330,14 +2311,14 @@ function rankCandidates(cands, profile, heardKeys, avoid, limit = 10) {
     (profile?.topArtists || [])
       .map(a => typeof a === 'string' ? a : a?.name)
       .filter(Boolean)
-      .map(normalizeArtistName)
+      .flatMap(artistCredits)
   );
   const isCyrillicProfile = profile?.dominantScript === 'Cyrillic';
 
   const scoredList = [];
   for (const entry of grouped.values()) {
     let score = entry.scoreSum;
-    const isTop = topArtistNames.has(entry.normArtist) || Array.from(topArtistNames).some(a => entry.normArtist.includes(a) || a.includes(entry.normArtist));
+    const isTop = matchesArtist(entry.artist, topArtistNames);
     score += isTop ? 3.0 : 0.0;
     if (isCyrillicProfile && /[\u0400-\u04FF]/.test(entry.title)) {
       score += 0.3;
@@ -2444,23 +2425,26 @@ function pickWeightedSeeds(seeds, count = 4) {
 }
 
 async function recommendVibeTracks(historyTracks, favoriteTracks, platform = 'youtube', limit = 10, clientProfile = null, extra = {}) {
-  if (extra?.refresh) {
-    vibeCache.clear();
-    ytMixCache.clear();
-    recentlyRecommendedTrackIds.clear();
-    recentlyRecommendedKeys.clear();
-  }
+  const deadline = Date.now() + 7000;
+  const scope = extra.scope || 'wave';
   const normalizedHistory = (historyTracks || []).map(normalizeTrack).filter(Boolean);
   const normalizedFavorites = (favoriteTracks || []).map(normalizeTrack).filter(Boolean);
   const totalUserTracks = normalizedFavorites.length + normalizedHistory.length;
   const hasExtraSeeds = Array.isArray(extra?.seeds) && extra.seeds.length > 0;
 
   const heardIds = new Set();
-  const heardKeys = new Set();
+  const heardKeys = new Map();
+  const manualIds = new Set([...(historyTracks || []), ...(favoriteTracks || [])]
+    .filter(track => track?.manualYouTube || track?.manualSoundCloud).map(track => String(track.id)));
   [...normalizedHistory, ...normalizedFavorites].forEach(track => {
     if (track.id) heardIds.add(track.id);
+    if (manualIds.has(track.id)) return;
     const key = getTrackNormalizedKey(track.artist, track.title);
-    if (key) heardKeys.add(key);
+    for (const name of new Set([key, getVariantKey(track)])) {
+      if (!name) continue;
+      if (!heardKeys.has(name)) heardKeys.set(name, []);
+      heardKeys.get(name).push(track.duration);
+    }
   });
 
   const artistCounts = {};
@@ -2526,8 +2510,7 @@ async function recommendVibeTracks(historyTracks, favoriteTracks, platform = 'yo
   const avoidKeys = new Set(Array.isArray(extra?.avoid?.keys) ? extra.avoid.keys : []);
   const avoidArtists = new Set(
     (Array.isArray(extra?.avoid?.artists) ? extra.avoid.artists : [])
-      .map(normalizeArtistName)
-      .filter(Boolean)
+      .flatMap(artistCredits)
   );
   const rawAvoidIds = Array.isArray(extra?.avoid?.ids)
     ? extra.avoid.ids
@@ -2536,87 +2519,59 @@ async function recommendVibeTracks(historyTracks, favoriteTracks, platform = 'yo
     rawAvoidIds.map(id => typeof id === 'string' ? id.trim() : (id?.id ? String(id.id).trim() : '')).filter(Boolean)
   );
   const avoid = { keys: avoidKeys, artists: avoidArtists, ids: avoidIds };
-  avoid.keys.length = (extra?.avoid?.keys && typeof extra.avoid.keys.length === 'number') ? extra.avoid.keys.length : avoidKeys.size;
-  avoid.artists.length = (extra?.avoid?.artists && typeof extra.avoid.artists.length === 'number') ? extra.avoid.artists.length : avoidArtists.size;
-  avoid.ids.length = avoidIds.size;
-  const avoidHash = `${avoid.keys.length}:${avoid.artists.length}:${avoid.ids.length}`;
-
-  const sortedSeedKeys = chosenSeeds.map(s => getTrackNormalizedKey(s.artist, s.title) || s.id).sort().join('|');
-  const cacheKey = sortedSeedKeys ? `${sortedSeedKeys}#avoid:${avoidHash}` : '';
-  if (!extra?.refresh && cacheKey && vibeCache.has(cacheKey)) {
+  const cacheKey = crypto.createHash('sha256').update(JSON.stringify([
+    scope, chosenSeeds, profile.topArtists, profile.dominantScript,
+    ...[heardIds, heardKeys, avoidIds, avoidKeys, avoidArtists].map(set => [...set].sort())
+  ])).digest('hex');
+  const score = track => scoreDiscoveryCandidate(track, profile, heardKeys, heardIds, avoid);
+  if (!extra.refresh) {
+    const recent = vibeHistory.get(scope);
+    recent?.ids.forEach(id => avoidIds.add(id));
+    recent?.keys.forEach(key => avoidKeys.add(key));
     const cached = vibeCache.get(cacheKey);
     if (cached && Date.now() < cached.expires) {
-      const filtered = (cached.tracks || []).filter(t => {
-        const k = getTrackNormalizedKey(t.artist, t.title);
-        return !recentlyRecommendedTrackIds.has(t.id) && (!k || !recentlyRecommendedKeys.has(k));
-      });
-      if (filtered.length >= limit) {
-        return { profile, tracks: filtered.slice(0, limit) };
-      }
+      const filtered = cached.tracks.filter(track => !heardIds.has(track.id) &&
+        !excludedFromVibe(track, getTrackNormalizedKey(track.artist, track.title), heardKeys, avoid));
+      if (filtered.length >= limit) return { profile, tracks: filtered.slice(0, limit) };
     }
   }
 
-  let finalTracks = [];
-  try {
-    const cands = await gatherCandidates(chosenSeeds);
-    (cands || []).forEach(c => {
-      if (c && (c.platform === 'youtube' || c.source === 'ytmix' || !c.platform)) {
-        c.artist = stripYoutubeTopic(c.artist);
-      }
-    });
-    const ranked = rankCandidates(cands, profile, heardKeys, avoid, limit);
-    let rIdx = 0;
-    const resolveWorker = async () => {
-      while (rIdx < ranked.length && finalTracks.length < limit) {
-        const c = ranked[rIdx++];
-        if (!c) break;
-        try {
-          const track = await resolveCandidate(c);
-          if (track) {
-            const scored = scoreDiscoveryCandidate(track, profile, heardKeys, heardIds, avoid);
-            if (scored) {
-              const k = getTrackNormalizedKey(scored.artist, scored.title);
-              const a = normalizeArtistName(scored.artist);
-              const aCount = finalTracks.filter(t => normalizeArtistName(t.artist) === a).length;
-              if (aCount < 2 && k && !finalTracks.some(t => getTrackNormalizedKey(t.artist, t.title) === k || isDuplicateOrVariantTrack(t, scored))) {
-                if (finalTracks.length < limit) {
-                  finalTracks.push(scored);
-                }
-              }
-            }
-          }
-        } catch (_) {}
-      }
-    };
-    const concurrency = Math.min(4, ranked.length);
-    if (concurrency > 0) {
-      await Promise.all(Array.from({ length: concurrency }, () => resolveWorker()));
-    }
-  } catch (_) {}
+  const cands = await gatherCandidates(chosenSeeds, deadline, scope, extra.refresh);
+  const ranked = rankCandidates(cands, profile, heardKeys, avoid, limit);
+  let started = 0;
+  const resolved = await collectVibeResults(ranked.map(c => async () => {
+    started++;
+    const track = await resolveCandidate(c);
+    return track && score(track);
+  }), deadline, 4, limit);
 
-  if (finalTracks.length < limit) {
+  // Distinct catalog entries can resolve to the same playable video.
+  let finalTracks = resolved.filter((track, i) => resolved.findIndex(t => t.id === track.id) === i);
+  if (Date.now() >= deadline) {
+    // The remaining candidates are in rank order. Keep ready IDs without starting lookups.
+    for (const candidate of ranked.slice(started)) {
+      if (finalTracks.length >= limit) break;
+      const ready = candidate.id && score(candidate);
+      if (ready && !finalTracks.some(track => track.id === ready.id)) finalTracks.push(ready);
+    }
+  }
+  if (finalTracks.length < limit && Date.now() < deadline) {
     const queries = buildDiscoveryQueries(profile, chosenSeeds);
     if (queries.length > 0) {
-      const rawAllowedArtists = [
+      const allowedArtists = new Set([
         ...(profile?.topArtists || []).map(a => typeof a === 'string' ? a : a?.name),
         ...(profile?.seedArtists || []).map(a => typeof a === 'string' ? a : (a?.artist || a?.name)),
         ...chosenSeeds.map(s => s.artist)
-      ].filter(Boolean);
+      ].flatMap(artistCredits));
 
-      const resultsArr = await Promise.all(queries.slice(0, 4).map(q => searchYtmTracks(q, 16)));
+      const resultsArr = await collectVibeResults(queries.map(q => () => searchYtmTracks(q, 16)), deadline);
       const fallbackMap = new Map();
       for (const results of resultsArr) {
         if (Array.isArray(results)) {
           for (const track of results) {
             if (!track || !track.duration || track.duration <= 0) continue;
-            const candArtist = normalizeArtistName(track.artist);
-            const matchesArtist = rawAllowedArtists.some(a => {
-              const na = normalizeArtistName(a);
-              if (candArtist && na) return candArtist === na || candArtist.includes(na) || na.includes(candArtist);
-              return track.artist && a && (track.artist.toLowerCase().includes(String(a).toLowerCase()) || String(a).toLowerCase().includes(track.artist.toLowerCase()));
-            });
-            if (!matchesArtist) continue;
-            const scored = scoreDiscoveryCandidate(track, profile, heardKeys, heardIds, avoid);
+            if (!matchesArtist(track.artist, allowedArtists)) continue;
+            const scored = score(track);
             if (scored) {
               const k = getTrackNormalizedKey(scored.artist, scored.title);
               if (k && !finalTracks.some(t => getTrackNormalizedKey(t.artist, t.title) === k)) {
@@ -2645,38 +2600,8 @@ async function recommendVibeTracks(historyTracks, favoriteTracks, platform = 'yo
     }
   }
 
-  if (finalTracks.length === 0 && candidateSeeds.length === 0 && (!profile.topArtists || profile.topArtists.length === 0)) {
-    const genericQueries = ['Top Hits 2026', 'Trending Music', 'Pop Hits'];
-    const genericResults = await Promise.all(genericQueries.slice(0, 2).map(q => searchYtmTracks(q, 16)));
-    const genericMap = new Map();
-    for (const results of genericResults) {
-      if (Array.isArray(results)) {
-        for (const track of results) {
-          if (!track || !track.duration || track.duration <= 0) continue;
-          const scored = scoreDiscoveryCandidate(track, profile, heardKeys, heardIds, avoid);
-          if (scored) {
-            const k = getTrackNormalizedKey(scored.artist, scored.title);
-            if (k && !finalTracks.some(t => getTrackNormalizedKey(t.artist, t.title) === k)) {
-              if (!genericMap.has(k) || genericMap.get(k).score < scored.score) {
-                genericMap.set(k, scored);
-              }
-            }
-          }
-        }
-      }
-    }
-    const rankedGeneric = Array.from(genericMap.values()).sort((a, b) => b.score - a.score);
-    for (const t of rankedGeneric) {
-      if (finalTracks.length >= limit) break;
-      const a = normalizeArtistName(t.artist);
-      const curCount = finalTracks.filter(ft => normalizeArtistName(ft.artist) === a).length;
-      if (curCount < 2) {
-        const k = getTrackNormalizedKey(t.artist, t.title);
-        if (k && !finalTracks.some(ft => getTrackNormalizedKey(ft.artist, ft.title) === k || isDuplicateOrVariantTrack(ft, t))) {
-          finalTracks.push(t);
-        }
-      }
-    }
+  if (!finalTracks.length && Date.now() >= deadline) {
+    throw new Error('Vibe recommendation timeout');
   }
 
   const seenFinalTracks = [];
@@ -2692,25 +2617,12 @@ async function recommendVibeTracks(historyTracks, favoriteTracks, platform = 'yo
     return true;
   }).slice(0, limit);
 
-  finalTracks.forEach(track => {
-    recentlyRecommendedTrackIds.add(track.id);
-    const nKey = getTrackNormalizedKey(track.artist, track.title);
-    if (nKey) recentlyRecommendedKeys.add(nKey);
-    if (recentlyRecommendedTrackIds.size > 100) {
-      const first = recentlyRecommendedTrackIds.values().next().value;
-      recentlyRecommendedTrackIds.delete(first);
-    }
-    if (recentlyRecommendedKeys.size > 100) {
-      const firstK = recentlyRecommendedKeys.values().next().value;
-      recentlyRecommendedKeys.delete(firstK);
-    }
-  });
-
-  if (cacheKey && finalTracks.length > 0) {
+  if (finalTracks.length > 0) {
     vibeCache.set(cacheKey, {
       expires: Date.now() + 20 * 60 * 1000,
       tracks: finalTracks
     });
+    boundMap(vibeCache);
   }
 
   return {
@@ -4280,13 +4192,14 @@ async function handleVibeRecommendations(req, res, payload) {
   const extra = {
     seeds: payload?.seeds,
     avoid: payload?.avoid,
+    scope: typeof payload?.scope === 'string' && /^(?:wave|home|favorites|playlist:.+|daily:\d+)$/.test(payload.scope)
+      ? payload.scope : 'wave',
     refresh: payload?.refresh
   };
 
   try {
-    const vibePromise = recommendVibeTracks(historyTracks, favoriteTracks, platform, limit, clientProfile, extra);
-    const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error('Vibe recommendation timeout')), 7000));
-    const result = await Promise.race([vibePromise, timeoutPromise]);
+    const result = await recommendVibeTracks(historyTracks, favoriteTracks, platform, limit, clientProfile, extra);
+    if (res.destroyed || res.writableEnded) return;
     if (result && Array.isArray(result.tracks)) {
       result.tracks.forEach(c => {
         if (c && (c.platform === 'youtube' || !c.platform)) {
@@ -4296,6 +4209,7 @@ async function handleVibeRecommendations(req, res, payload) {
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ success: true, ...result }));
+    rememberVibeTracks(extra.scope, result.tracks);
   } catch (error) {
     if (!res.writableEnded) {
       res.writeHead(200, { 'Content-Type': 'application/json' });
