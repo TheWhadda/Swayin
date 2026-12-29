@@ -99,11 +99,29 @@ function renderMixCards() {
     vm.runInContext(source.slice(offset, source.indexOf(end, offset)), ctx);
   };
   load('audio', 'function playWaveTracks(', 'var btnPlayMyWave');
+  load('audio', 'function prepareRecommendationOnIntent(', 'const upcomingQueueAudio');
   load('ui', 'function spCard(', 'function detectUserMusicRegion(');
   load('library', 'const startingMixes', 'var btnResetRecommendations');
   ctx.renderMadeForYou();
   return { ctx, row, button, actions, cards: row.children };
 }
+
+test('daily mix warms only on sustained intent without starting playback', t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {ctx, actions, cards} = renderMixCards();
+  const requested = [];
+  ctx.prefetchRecommendationStreams = tracks => requested.push(tracks[0].id);
+  const card = cards[1];
+  card.isConnected = true;
+  card.listeners.get('pointerenter')();
+  card.listeners.get('pointerleave')();
+  t.mock.timers.tick(200);
+  assert.deepEqual(requested, []);
+  card.listeners.get('focusin')();
+  t.mock.timers.tick(150);
+  assert.deepEqual(requested, ['daily-track']);
+  assert.deepEqual(actions, []);
+});
 
 for (const [index, title, track] of [
   [0, 'Supermix', 'wave-track'],

@@ -2415,6 +2415,7 @@ window.HomeCache = HomeCache;
     listEl._renderedRecs = recs;
     listEl.innerHTML = '';
 
+    globalThis.prefetchRecommendationStreams?.(recs);
     const currentCanonicalId = state.currentTrack ? getTrackCanonicalId(state.currentTrack) : '';
     recs.forEach((track, idx) => {
       const row = createTrackRow(track, idx, currentCanonicalId, 'favorites-rec', recs, listEl);
@@ -5055,6 +5056,7 @@ window.HomeCache = HomeCache;
     }
     if (sec) sec.classList.remove('hidden');
 
+    globalThis.prefetchRecommendationStreams?.(recs);
     const currentCanonicalId = state.currentTrack ? getTrackCanonicalId(state.currentTrack) : '';
     recs.forEach((track, idx) => {
       const row = createTrackRow(track, idx, currentCanonicalId, 'playlist-rec', recs, listEl);
@@ -8132,6 +8134,10 @@ window.HomeCache = HomeCache;
     state.pickedWaveSource = Array.isArray(tracks) ? tracks : [];
     myWaveCurrentTracks = state.pickedWaveSource.filter(recommendationFilter());
     state.vibeTracks = myWaveCurrentTracks;
+    if (state.isHotPicks === false && myWaveCurrentTracks.length) {
+      const unseen = recommendationFilter([...(state.history || []), ...(state.favorites || [])]);
+      globalThis.prefetchRecommendationStreams?.(myWaveCurrentTracks.filter(unseen));
+    }
   }
 
   function updatePickedDislikeButton() {
@@ -8583,6 +8589,7 @@ window.HomeCache = HomeCache;
         }
       });
       addMixPlayButton(card, mix.id || `daily-mix-${i + 1}`, title, () => playCollectionTracks(mix.tracks, 'album', false, true));
+      if (!state.isShuffle) prepareRecommendationOnIntent(card, mix.tracks[0]);
       target.appendChild(card);
     });
 

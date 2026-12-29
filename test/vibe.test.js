@@ -35,6 +35,94 @@ function setup() {
   return ctx;
 }
 
+test('personalized picks warm the first new tracks before play without mutating home data', async () => {
+  const ctx = setup();
+  const audio = read('audio'), library = read('library');
+  const lookups = [];
+  const picks = [old, saved, fresh, song('Next'), song('Later')];
+  const snapshot = structuredClone(picks);
+  Object.assign(ctx, { AbortController, URL, navigator:{onLine:true}, isSameTrack:(a,b)=>a.id===b?.id,
+    cachedTrackIds:new Set(), cleanTrackId:String,
+    isStaticTikTokTrack:()=>false, hasManualRecording:()=>false, manualSourceParams:()=>'',
+    getRamPrefetchedEntry:()=>null, localStorage:{ getItem:()=>null },
+    fetch: async (url,options) => {
+      lookups.push({id:new URL(url).searchParams.get('id'), priority:options.priority});
+      return {json:async()=>({success:true, streamUrl:'http://example.test/stream'})};
+    }
+  });
+  Object.assign(ctx.state, {serverPort:38472, isHotPicks:false});
+  vm.runInContext(audio.slice(audio.indexOf('var streamInfoClientInflight'),audio.indexOf('var cfTailAudio')),ctx);
+  vm.runInContext(library.slice(library.indexOf('function setPickedWave('),library.indexOf('function updatePickedDislikeButton(')),ctx);
+  ctx.setPickedWave(picks);
+  ctx.setPickedWave(picks);
+  await new Promise(setImmediate);
+  assert.deepEqual(lookups, [{id:fresh.id,priority:'low'}, {id:'Next',priority:'low'}]);
+  assert.deepEqual(picks, snapshot);
+});
+
+test('Start Swayin uses only eligible personalized picks before requesting another batch', async () => {
+  const ctx = setup(), handlers = {};
+  ctx.initVibePanel({elements:{mode:{}}, querySelector:()=>({}), addEventListener:(name,fn)=>handlers[name]=fn});
+  ctx.state.isHotPicks = false;
+  ctx.state.vibeTracks = [old, saved, song('Hidden','artist','hidden'), song('Skipped','DJ','skip'),
+    song('Blocked','blocked'), fresh, song('Весна','Весна','alternate')];
+  ctx.results = [song('Remote')];
+  ctx.playTrack = async (track, queue) => { ctx.queue = Array.from(queue); return true; };
+  await handlers.change();
+  await handlers.submit({preventDefault(){}});
+  assert.equal(ctx.calls.length, 0);
+  assert.equal(ctx.queue[0], fresh);
+  const picks = await ctx.buildVibeBatch({mode:'discover'});
+  assert.deepEqual(Array.from(picks), [fresh]);
+  ctx.state.isHotPicks = true;
+  assert.equal((await ctx.buildVibeBatch({mode:'discover'}))[0].id, 'Remote');
+  ctx.state.isHotPicks = false;
+  ctx.state.vibeTracks = [saved];
+  assert.equal((await ctx.buildVibeBatch({mode:'discover'}))[0].id, 'Remote');
+  assert.equal(ctx.calls.length, 2);
+});
+
+test('a short batch rejected by the full library filter falls back to normal discovery once', async () => {
+  const ctx = setup();
+  ctx.state.favorites = [...Array.from({length:25}, (_,i)=>song('Saved '+i)), saved];
+  const requests = [];
+  ctx.fetch = async (_, options) => {
+    const body = JSON.parse(options.body);
+    requests.push(body.fastStart);
+    return {json:async()=>({success:true, tracks:body.fastStart ? [saved] : [fresh]})};
+  };
+  const batch = await ctx.buildVibeBatch({mode:'discover'});
+  assert.deepEqual(requests,[true,false]);
+  assert.deepEqual(Array.from(batch),[fresh]);
+});
+
+test('retry skips a failed first home pick but cancellation keeps it eligible', async () => {
+  const ctx=setup(), handlers={}, mode={};
+  ctx.initVibePanel({elements:{mode}, querySelector:()=>({}), addEventListener:(name,fn)=>handlers[name]=fn});
+  mode.value = 'discover';
+  const next = song('Next');
+  Object.assign(ctx.state, {isHotPicks:false, vibeTracks:[fresh,next]});
+  const attempts = [];
+  ctx.playTrack = async track => {
+    attempts.push(track);
+    if (attempts.length === 2) return false;
+  };
+  for (let i=0; i<3; i++) await handlers.submit({preventDefault(){}});
+  assert.deepEqual(attempts, [fresh,fresh,next]);
+});
+
+test('familiar mode can retry its only song after a temporary error', async () => {
+  const ctx=setup(), handlers={}, mode={};
+  ctx.initVibePanel({elements:{mode}, querySelector:()=>({}), addEventListener:(name,fn)=>handlers[name]=fn});
+  mode.value = 'familiar';
+  ctx.state.favorites = [];
+  const attempts = [];
+  ctx.playTrack = async track => { attempts.push(track); return false; };
+  await handlers.submit({preventDefault(){}});
+  await handlers.submit({preventDefault(){}});
+  assert.deepEqual(attempts, [old,old]);
+});
+
 test('wave flags stay on the original playlist until the first track is ready', async () => {
   const ctx=setup();
   const handlers={};
@@ -137,15 +225,20 @@ test('both replenishment paths honor active filters and reject stale batches', a
   Object.assign(ctx.state, {queue, queueIndex:0, myWaveActive:true, isRadioQueue:true,
     tunedVibe: {mode:'familiar'}});
   Object.assign(ctx, {isExtendingMyWave:false, updateQueueBadge(){}, renderQueueView(){}});
+  let warmed = 0;
+  ctx.prefetchUpcomingQueueStreams = () => { warmed++; };
+  ctx.state.isPlaying = true;
   ctx.state.favorites.push(fresh);
   await ctx.ensureInfiniteWaveQueue();
   assert.deepEqual(queue, [old,saved,fresh]);
+  assert.equal(warmed, 1);
   assert.equal(ctx.calls.length, 0);
   ctx.state.favorites.push(song('Зима'));
   const pending = ctx.extendMyWaveQueue();
   ctx.state.queue = [saved];
   await pending;
   assert.deepEqual(ctx.state.queue, [saved]);
+  assert.equal(warmed, 1);
 });
 
 test('history autoplay flags cannot prevent replacing the queue', async () => {

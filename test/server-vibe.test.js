@@ -62,6 +62,35 @@ test('a live version, different credits and a manually selected source remain di
   assert.deepEqual(ids(result).sort(),ctx.pool.map(t=>t.id));
 });
 
+test('a cold wave can start with ranked playable IDs even if other providers are still loading', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const ctx = fixture();
+  ctx.pool = [song(3), song(1), song(2), {...song(4), id:undefined}];
+  ctx.dzRadioTracks = () => new Promise(() => {});
+  ctx.searchYtmTracks = () => new Promise(() => {});
+  let delivered;
+  const pending = ctx.request({scope:'wave', fastStart:true, history:[song(2)]}).then(result => { delivered = ids(result); });
+  await flush();
+  t.mock.timers.tick(900);
+  await flush();
+  assert.deepEqual(delivered, [song(1).id, song(3).id]);
+  await pending;
+});
+
+test('a cold wave still waits for a useful result when the early picks are blocked', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const ctx = fixture();
+  ctx.pool = [song(1)];
+  const provider = Promise.withResolvers();
+  ctx.dzRadioTracks = () => provider.promise;
+  const pending = ctx.request({scope:'wave', fastStart:true, avoid:{ids:[song(1).id]}});
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+  provider.resolve([song(2)]);
+  assert.deepEqual(ids(await pending), [song(2).id]);
+});
+
 test('deadline returns ready tracks and leaves the late track available for retry', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const ctx = fixture();

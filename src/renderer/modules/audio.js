@@ -1614,7 +1614,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     return `http://127.0.0.1:${state.serverPort}/api/local-track?id=${encodeURIComponent(id)}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}`;
   }
 
-  async function preloadNextTrackStream(minFreshMs = 0, nextTrack = state.queue?.[getSmartPeekNextIndex(1)], ctrl = new AbortController()) {
+  async function preloadNextTrackStream(minFreshMs = 0, nextTrack = state.queue?.[getSmartPeekNextIndex(1)], ctrl = new AbortController(), speculative = false) {
     if (!nextTrack) return null;
     const localSource = getLocalPlaybackSource(nextTrack);
     if (localSource) return { success: true, isLocal: true, streamUrl: localSource };
@@ -1645,9 +1645,11 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const fetchUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?${manualSourceParams(nextTrack)}id=${encodeURIComponent(resolvedId || '')}&url=${encodeURIComponent(nextTrack.url || '')}&platform=${encodeURIComponent(nextTrack.platform || 'ytmusic')}&title=${encodeURIComponent(nextTrack.title || '')}&artist=${encodeURIComponent(nextTrack.artist || '')}&duration=${encodeURIComponent(nextTrack.duration || 0)}&q=${qFallback}&quality=${qQuality}${isSwayinStream}&prefetch=1${nearEnd}`;
     const runPromise = (async () => {
       try {
-        const res = await fetch(fetchUrl, { signal: ctrl.signal });
+        const res = await fetch(fetchUrl, { signal: ctrl.signal, priority: speculative ? 'low' : 'auto' });
         const data = await res.json();
         if (!ctrl.signal.aborted && data && data.success && data.streamUrl) {
+          // The server caches the link. Keep transient URLs out of saved recommendation lists.
+          if (speculative) return data;
           if (data.isLocal) {
             nextTrack.isCached = true;
             if (data.cachedId) nextTrack._cachedId = data.cachedId;
@@ -1695,6 +1697,46 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       streamInfoClientInflight.set(inflightKey, { promise: runPromise, controller: ctrl });
     }
     return runPromise;
+  }
+
+  const recommendationLookups = new Set();
+  let pendingRecommendations = [];
+
+  function prefetchRecommendationStreams(tracks) {
+    if (!state.serverPort || !navigator.onLine || state._pendingTrackSwitch) return;
+    const quality = localStorage.getItem('swayin_audio_quality');
+    pendingRecommendations = tracks.filter(track => track && !getLocalPlaybackSource(track) &&
+      !hasManualRecording(track) && !isSameTrack(track, state.currentTrack)).slice(0, 2)
+      .filter(track => !streamInfoClientInflight.has(getStreamInflightKey(track, quality)));
+    pumpRecommendations();
+  }
+
+  function pumpRecommendations() {
+    while (recommendationLookups.size < 2 && pendingRecommendations.length) {
+      const track = pendingRecommendations.shift();
+      const key = getStreamInflightKey(track, localStorage.getItem('swayin_audio_quality'));
+      if (!key || streamInfoClientInflight.has(key) || recommendationLookups.has(key)) continue;
+      recommendationLookups.add(key);
+      preloadNextTrackStream(0, track, new AbortController(), true).finally(() => {
+        recommendationLookups.delete(key);
+        pumpRecommendations();
+      });
+    }
+  }
+
+  function prepareRecommendationOnIntent(element, track) {
+    let timer;
+    const cancel = () => clearTimeout(timer);
+    const schedule = () => {
+      cancel();
+      timer = setTimeout(() => {
+        if (element.isConnected) prefetchRecommendationStreams([track]);
+      }, 150);
+    };
+    element.addEventListener('pointerenter', schedule);
+    element.addEventListener('pointerleave', cancel);
+    element.addEventListener('focusin', schedule);
+    element.addEventListener('focusout', cancel);
   }
 
   const upcomingQueueAudio = new Map();
@@ -1766,7 +1808,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       }
     } catch (_) {
       entry.failed = true;
+      return;
     }
+    if (!signal.aborted) state._pendingTrackSwitch?.next?.onBuffered?.(track);
   }
 
   function prefetchUpcomingQueueStreams(minFreshMs = 0) {
@@ -2314,11 +2358,12 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const outgoingAudio = el.nativeAudio;
     const retainCurrent = Boolean(state.currentTrack && !outgoingAudio.ended && outgoingAudio.getAttribute('src') &&
       (outgoingAudio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA || !outgoingAudio.paused));
-    const stageIncoming = retainCurrent || Boolean(next) || Boolean(beforePreparedPlayback);
-    const ready = next?.ready;
-    const naturalEnding = state._isNaturalEnding;
+    const ready = getReadyQueueAudio(track);
+    if (ready) upcomingQueueAudio.delete(track);
+    const stageIncoming = retainCurrent || Boolean(next || beforePreparedPlayback || ready);
+    const naturalEnding = next?.transition?.naturalEnding ?? state._isNaturalEnding;
     const backNavigation = navigatingBack;
-    const shouldCrossfade = crossfadeFadeInPending;
+    const shouldCrossfade = next?.transition?.shouldCrossfade ?? crossfadeFadeInPending;
     crossfadeFadeInPending = false;
     const fetchController = new AbortController();
     const signal = fetchController.signal;
@@ -2480,7 +2525,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const qSearch = encodeURIComponent(track.searchQuery || ((track.artist ? track.artist + ' - ' : '') + track.title));
       const isSwayinStream = localStorage.getItem('swayin_library_streaming') === '1' ? '&swayinStream=1' : '';
       const platform = encodeURIComponent(track.platform || state.platform || 'ytmusic');
-      const foreground = next ? '&foreground=1' : '';
+      const foreground = '&foreground=1';
       const timeout = next?.hasAlternative ? '&timeout=6' : '';
       const streamInfoUrl = `http://127.0.0.1:${state.serverPort}/api/stream-info?${manualSourceParams(track)}url=${encodeURIComponent(resolvedUrl || '')}&id=${encodeURIComponent(resolvedId || '')}&platform=${platform}&title=${encodeURIComponent(track.title || '')}&artist=${encodeURIComponent(track.artist || '')}&duration=${encodeURIComponent(track.duration || 0)}&thumbnail=${encodeURIComponent(track.thumbnail || '')}&quality=${qQuality}&q=${qSearch}${isSwayinStream}${foreground}${timeout}${failedCachedSource ? '&skipCache=1' : ''}${failedPreparedSource ? '&bust=' + Date.now() : ''}`;
 
@@ -2489,7 +2534,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       const inflightEntry = !failedCachedSource && !failedPreparedSource && inflightKey
         ? streamInfoClientInflight.get(inflightKey) : null;
       const prefetch = inflightEntry?.controller?.signal?.aborted ? null : inflightEntry?.promise;
-      if (!data && prefetch) {
+      const waitForPrefetch = async ms => {
         let onAbortWait = null;
         let capTimer = null;
         const waited = await Promise.race([
@@ -2498,15 +2543,16 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
             onAbortWait = () => resolve(null);
             if (signal.aborted) return resolve(null);
             signal.addEventListener('abort', onAbortWait, { once: true });
-            capTimer = setTimeout(() => resolve(null), next ? 600 : 10000);
+            capTimer = setTimeout(() => resolve(null), ms);
           })
         ]);
         if (capTimer) clearTimeout(capTimer);
         if (onAbortWait) signal.removeEventListener('abort', onAbortWait);
+        return waited?.success && waited.streamUrl ? waited : null;
+      };
+      if (!data && prefetch) {
+        data = await waitForPrefetch(300);
         if (!stillSelected()) return;
-        if (waited && waited.success && waited.streamUrl) {
-          data = waited;
-        }
       }
 
       const fetchStreamInfoJson = async (url, requestSignal = signal) => {
@@ -2524,13 +2570,24 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         return await res.json();
       };
 
-      if (!data && next && prefetch) {
+      if (!data && prefetch) {
         const foreground = new AbortController();
         const request = fetchStreamInfoJson(streamInfoUrl, AbortSignal.any([signal, foreground.signal]));
         try {
+          // A quick error is not a winner. Give the other lookup a short grace
+          // period without tying a failed click to the full background timeout.
+          const promoted = request.then(async result =>
+            result?.success && result.streamUrl ? result : (await waitForPrefetch(600)) || result,
+          async error => {
+            if (!signal.aborted && !foreground.signal.aborted) {
+              const late = await waitForPrefetch(600);
+              if (late) return late;
+            }
+            throw error;
+          });
           data = await Promise.race([
-            request,
-            prefetch.then(result => result?.success && result.streamUrl ? result : request, () => request)
+            promoted,
+            prefetch.then(result => result?.success && result.streamUrl ? result : promoted, () => promoted)
           ]);
         } finally {
           foreground.abort();
@@ -2655,6 +2712,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       return false;
     } finally {
       clearTimeout(fetchAbortTimeout);
+      ready?.controller.abort();
       if (state._pendingTrackSwitch === fetchController) {
         state._pendingTrackSwitch = null;
         if (next) updateNextTrackStatus();
@@ -2663,7 +2721,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         state.currentAbortController = null;
       }
     }
-    if (state.isRadioQueue && state.queue.length - 1 - state.queueIndex <= 3) ensureInfiniteWaveQueue();
+    if (state.isRadioQueue && !state.tunedVibe && state.queue.length - 1 - state.queueIndex <= 3) ensureInfiniteWaveQueue();
     if (typeof maybePrepareAutoplay === 'function') maybePrepareAutoplay();
     return true;
   }
@@ -4211,17 +4269,9 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     ) ?? -1;
   }
 
-  async function playNextCandidate(queue, index, context, hasAlternative, ready = getReadyQueueAudio(queue[index])) {
-    const track = queue[index];
-    if (ready) upcomingQueueAudio.delete(track);
-    try {
-      return await playTrack(track, queue, index, context, { hasAlternative, ready });
-    } finally {
-      ready?.controller.abort();
-    }
-  }
-
-  async function startNextQueueTrack(index, allowWrap = true) {
+  async function startNextQueueTrack(index, allowWrap = true, transition = {
+    naturalEnding: Boolean(state._isNaturalEnding), shouldCrossfade: crossfadeFadeInPending
+  }) {
     if (state.tunedVibe) allowWrap = false;
     const queue = state.queue;
     let track = queue[index];
@@ -4239,7 +4289,18 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
     const fallback = queue[getNextFallbackIndex(track, index, allowWrap)];
     const context = state.currentTrackContext;
     const token = state.loadToken;
-    const started = await playNextCandidate(queue, index, context, Boolean(fallback), ready);
+    // The two buffers can finish after Next. Recheck order and eligibility before
+    // handing off, and let playTrack cancel the outstanding foreground attempt.
+    const onBuffered = candidate => {
+      if (state.queue !== queue || state.loadToken !== token || queue[index] !== track ||
+          !isShuffleEligibleIndex(index, queue) || !getReadyQueueAudio(candidate)) return;
+      if (candidate !== track && (candidate !== fallback ||
+          candidate !== queue[getNextFallbackIndex(track, index, allowWrap)])) return;
+      startNextQueueTrack(index, allowWrap, transition);
+    };
+    const started = await playTrack(track, queue, index, context, {
+      hasAlternative: Boolean(fallback), transition, onBuffered: ready ? null : onBuffered
+    });
     if (state.loadToken !== token) return;
     if (started === false && fallback) {
       const activeQueue = state.queue;
@@ -4249,7 +4310,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         fallbackIndex = getNextFallbackIndex(track, failedIndex >= 0 ? failedIndex : state.queueIndex, allowWrap);
       }
       if (fallbackIndex >= 0) {
-        await playNextCandidate(activeQueue, fallbackIndex, context, false);
+        await playTrack(activeQueue[fallbackIndex], activeQueue, fallbackIndex, context, { hasAlternative:false, transition });
       } else {
         showToast(t('No next track is available'), 'error');
       }
@@ -4562,6 +4623,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       applyAudioSettings();
       updateAudioBufferUI();
       prefetchUpcomingQueueStreams();
+      if (state.tunedVibe && state.isRadioQueue && state.queue.length - 1 - state.queueIndex <= 3) ensureInfiniteWaveQueue();
       document.body.classList.add('is-playing');
     });
 
@@ -6192,6 +6254,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
         const newTracks = filterPickedTracks(data.tracks).filter(recommendationFilter(originalQueue));
         if (newTracks.length > 0) {
           state.queue.push(...newTracks);
+          if (state.isPlaying) prefetchUpcomingQueueStreams();
           updateQueueBadge();
           renderQueueView();
           return true;
@@ -6239,6 +6302,7 @@ window.rememberWaveShown = window.rememberWaveShown || function(fresh) {};
       if (fresh.length > 0) {
         const startIdx = state.queue.length;
         state.queue.push(...fresh);
+        if (state.isPlaying) prefetchUpcomingQueueStreams();
         if (typeof rememberWaveShown === 'function') rememberWaveShown(fresh);
         if (el.queueCount) el.queueCount.textContent = String(state.queue.length);
         if (state.currentView === 'queue' && el.queueTracksList) {
