@@ -7,6 +7,11 @@ class Element {
   children = [];
   className = '';
   listeners = new Map();
+  attributes = new Map();
+
+  setAttribute(name, value) { this.attributes.set(name, value); }
+  getAttribute(name) { return this.attributes.get(name) || null; }
+  removeAttribute(name) { this.attributes.delete(name); }
 
   constructor(tagName) {
     this.tagName = tagName;
@@ -75,6 +80,8 @@ function renderMixCards() {
       mixes: [{ id: 'daily-mix-fixture', title: 'Daily Mix 1', tracks: daily }]
     }),
     createCoverPlayButton: () => new Element('button'),
+    setRowPlayAction() {},
+    t: String,
     getMix4Covers: () => [],
     coverCandidatesFromTracks: () => [],
     applyCoverTintToCard: () => {},
@@ -92,20 +99,39 @@ function renderMixCards() {
     vm.runInContext(source.slice(offset, source.indexOf(end, offset)), ctx);
   };
   load('audio', 'function playWaveTracks(', 'var btnPlayMyWave');
+  load('audio', 'function prepareRecommendationOnIntent(', 'const upcomingQueueAudio');
   load('ui', 'function spCard(', 'function detectUserMusicRegion(');
-  load('library', 'async function renderMadeForYou(', 'var btnResetRecommendations');
+  load('library', 'const startingMixes', 'var btnResetRecommendations');
   ctx.renderMadeForYou();
   return { ctx, row, button, actions, cards: row.children };
 }
+
+test('daily mix warms only on sustained intent without starting playback', t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {ctx, actions, cards} = renderMixCards();
+  const requested = [];
+  ctx.prefetchRecommendationStreams = tracks => requested.push(tracks[0].id);
+  const card = cards[1];
+  card.isConnected = true;
+  card.listeners.get('pointerenter')();
+  card.listeners.get('pointerleave')();
+  t.mock.timers.tick(200);
+  assert.deepEqual(requested, []);
+  card.listeners.get('focusin')();
+  t.mock.timers.tick(150);
+  assert.deepEqual(requested, ['daily-track']);
+  assert.deepEqual(actions, []);
+});
 
 for (const [index, title, track] of [
   [0, 'Supermix', 'wave-track'],
   [1, 'Daily Mix 1', 'daily-track']
 ]) {
-  test(title + ' plays once from artwork or Play', () => {
+  test(title + ' plays once from artwork or Play', async () => {
     const { actions, cards } = renderMixCards();
     cards[index].querySelector('.sp-card-cover').click();
     assert.deepEqual(actions, [['play', track]]);
+    await Promise.resolve();
     cards[index].querySelector('.mix-cover-play').click();
     assert.deepEqual(actions, [['play', track], ['play', track]]);
   });
@@ -122,6 +148,13 @@ for (const [index, title, track] of [
     assert.equal(subtitle.parent, titleElement.parent);
   });
 }
+
+test('a chart is not advertised as a personalized Supermix', () => {
+  const {ctx,row}=renderMixCards();
+  ctx.state.isHotPicks=true;
+  ctx.renderMadeForYou();
+  assert.equal(row.children[0].querySelector('.sp-card-title').textContent,'Popular now');
+});
 
 test('Regenerate keeps the old row until both requests and artwork settle', async () => {
   const { ctx, row, button, cards, actions } = renderMixCards();

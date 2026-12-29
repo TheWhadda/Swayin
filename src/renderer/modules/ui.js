@@ -2879,6 +2879,20 @@ window.ensureUiPackStyles = ensureUiPackStyles;
     return restart;
   }
 
+  function recordingChoices(tracks, track, query) {
+    const title = normalizeAlbumMatchText(track.title);
+    const artist = normalizeAlbumMatchText(track.artist);
+    if (!title || query !== [track.artist, track.title].filter(Boolean).join(' ').trim()) return tracks;
+    const matches = tracks.filter(item => (' ' + normalizeAlbumMatchText(item.title) + ' ').includes(' ' + title + ' '));
+    if (!matches.length) return tracks;
+    const rank = item => {
+      const by = normalizeAlbumMatchText(item.artist).replace(/ topic$/, '');
+      const name = normalizeAlbumMatchText(item.title);
+      return (by === artist ? 4 : name.includes(artist) ? 1 : 0) + (name === title ? 2 : 0);
+    };
+    return matches.sort((a,b) => rank(b) - rank(a));
+  }
+
   function openVersionPicker(track, options) {
     const picker = document.getElementById('version-picker');
     const form = picker.querySelector('form');
@@ -2908,11 +2922,13 @@ window.ensureUiPackStyles = ensureUiPackStyles;
     const queueEntry = state.queue[queueIndex];
     let request;
     let selected;
-    const preview = createVersionPreview(picker, status);
+    const preview = createVersionPreview(picker);
+    const failed = new Set();
     function clearResults() {
       preview.stop();
       request?.abort();
       results.ariaBusy = 'false';
+      failed.clear();
       delete status.dataset.search;
       results.replaceChildren();
       selected = null;
@@ -2936,7 +2952,7 @@ window.ensureUiPackStyles = ensureUiPackStyles;
         const data = await response.json();
         if (signal.aborted || !picker.open) return;
         if (data.success === false || !Array.isArray(data.tracks)) throw Error();
-        for (const candidate of data.tracks) {
+        for (const candidate of recordingChoices(data.tracks, track, query)) {
           const id = String(candidate.id || candidate.videoId || '');
           if (candidate.platform !== platform) continue;
           if (platform === 'soundcloud') {
@@ -2952,7 +2968,7 @@ window.ensureUiPackStyles = ensureUiPackStyles;
           const select = () => {
             radio.checked = true;
             selected = recording;
-            apply.disabled = false;
+            apply.disabled = failed.has(recording);
           };
           radio.onchange = () => {
             preview.stop();
@@ -2962,20 +2978,51 @@ window.ensureUiPackStyles = ensureUiPackStyles;
           const listen = document.createElement('button');
           listen.type = 'button';
           listen.dataset.preview = '';
-          listen.title = t('Preview recording') + ' · ' + candidate.title + ' — ' + candidate.artist;
+          listen.title = [t('Preview recording'), candidate.title, candidate.artist,
+            typeof candidate.album === 'string' ? candidate.album : '', candidate.duration ? formatDuration(candidate.duration) : '']
+            .filter(Boolean).join(' · ');
           listen.setAttribute('aria-label', listen.title);
+          const notice = document.createElement('div');
+          notice.className = 'version-notice';
+          notice.setAttribute('role','status');
           listen.onclick = () => {
             select();
-            preview.start(recording, listen);
+            preview.start(recording, listen, (phase) => {
+              notice.replaceChildren();
+              notice.dataset.phase = phase;
+              if (phase === 'loading') notice.textContent = t('Loading preview…');
+              if (phase === 'playing') failed.delete(recording);
+              if (phase === 'login' || phase === 'error') {
+                failed.add(recording);
+                notice.textContent = phase === 'login' ? t('YouTube needs you to sign in.') : t('Preview unavailable. Try another recording.');
+                if (phase === 'login') {
+                  const login = document.createElement('button');
+                  login.type = 'button';
+                  login.dataset.login = '';
+                  login.textContent = t('Sign in');
+                  login.onclick = async () => {
+                    login.disabled = true;
+                    try { await performGoogleLogin(); }
+                    finally {
+                      login.disabled = false;
+                      if (picker.open && login.isConnected && selected === recording) listen.focus();
+                    }
+                  };
+                  notice.append(login);
+                }
+              }
+              if (selected === recording) apply.disabled = failed.has(recording) || phase === 'loading';
+            });
           };
           const title = document.createElement('span');
           title.textContent = candidate.title;
           const artist = document.createElement('small');
-          artist.textContent = candidate.artist;
+          artist.textContent = [candidate.artist, typeof candidate.album === 'string' ? candidate.album : ''].filter(Boolean).join(' · ');
+          title.title = [candidate.title, artist.textContent].join(' — ');
           title.append(artist);
           row.append(radio, title, candidate.duration ? formatDuration(candidate.duration) : '');
           const entry = document.createElement('div');
-          entry.append(listen, row);
+          entry.append(listen, row, notice);
           results.append(entry);
         }
         if (results.childElementCount) {
@@ -3999,20 +4046,17 @@ window.ensureUiPackStyles = ensureUiPackStyles;
         const artistEl = row.querySelector('.track-row-artist');
         if (artistEl) renderClickableArtists(artistEl, track.artist, track);
 
-        let prefetchTimer = null;
-        row.addEventListener('mouseenter', () => {
-          if (track.url && track.platform !== 'local') {
+        if (context === 'favorites-rec' || context === 'playlist-rec') {
+          prepareRecommendationOnIntent(row, track);
+        } else if (track.url && track.platform !== 'local') {
+          let prefetchTimer;
+          row.addEventListener('mouseenter', () => {
             prefetchTimer = setTimeout(() => {
               fetch(`http://127.0.0.1:${state.serverPort}/api/prefetch?url=${encodeURIComponent(track.url)}&id=${encodeURIComponent(track.id)}&platform=${track.platform || state.platform}`).catch(() => {});
             }, 120);
-          }
-        });
-        row.addEventListener('mouseleave', () => {
-          if (prefetchTimer) {
-            clearTimeout(prefetchTimer);
-            prefetchTimer = null;
-          }
-        });
+          });
+          row.addEventListener('mouseleave', () => clearTimeout(prefetchTimer));
+        }
 
         row.addEventListener('click', (e) => {
           if (e.target.closest('.track-row-actions') || e.target.closest('.artist-link-part')) return;
@@ -6399,6 +6443,7 @@ function bindCoverHoldZoom(wrapEl) {
       const next = !btnSwayinLibraryStreaming.classList.contains('active');
       btnSwayinLibraryStreaming.classList.toggle('active', next);
       localStorage.setItem('swayin_library_streaming', next ? '1' : '0');
+      window.refreshUpcomingQueueAudio?.();
     });
   }
 
@@ -6424,14 +6469,23 @@ function bindCoverHoldZoom(wrapEl) {
     el.btnShuffle?.classList.toggle('active', enabled);
   }
 
-  function playCollectionTracks(tracks, context, forceShuffle = false) {
+  function playCollectionTracks(tracks, context, forceShuffle = false, prepare = true, playlistId = null) {
+    if (!tracks?.length) return;
+    // Saved entries can originate in radio or in a manually queued run.
+    tracks = tracks.map(track => {
+      if (!track?._isAutoplay && !track?._userQueued && !track?._playNext && !track?._playNextPriority) return track;
+      const {_isAutoplay, _userQueued, _playNext, _playNextPriority, ...song} = track;
+      return song;
+    });
     if (forceShuffle && !state.isShuffle) setShuffleMode(true);
     // The audio engine shuffles indices. Keep the queue in its original order.
     const first = state.isShuffle && typeof window.smartShuffleList === 'function'
       ? window.smartShuffleList(tracks)[0] : tracks[0];
-    state.isRadioQueue = false;
-    state.queueHistory = [];
-    playTrack(first, tracks, tracks.indexOf(first), context);
+    const resetCollectionPlayback = () => {
+      state.isRadioQueue = false;
+      state.queueHistory = [];
+    };
+    return playTrack(first, tracks, tracks.indexOf(first), context, null, prepare ? resetCollectionPlayback : null, playlistId);
   }
   window.playCollectionTracks = playCollectionTracks;
 
@@ -9245,28 +9299,27 @@ function bindCoverHoldZoom(wrapEl) {
     }
   }
 
+  let miniProgressBound = false;
   function initMiniCapsuleInteractions() {
     const pb = document.getElementById('playbar');
-    const audio = el.nativeAudio || document.getElementById('native-audio');
-    if (audio && !audio._miniProgressBound) {
-      audio._miniProgressBound = true;
-      audio.addEventListener('timeupdate', syncMiniProgressFromAudio);
-      audio.addEventListener('progress', syncMiniProgressFromAudio);
-      audio.addEventListener('canplay', syncMiniProgressFromAudio);
-      audio.addEventListener('playing', syncMiniProgressFromAudio);
-      audio.addEventListener('seeking', syncMiniProgressFromAudio);
-      audio.addEventListener('seeked', syncMiniProgressFromAudio);
-      audio.addEventListener('loadedmetadata', syncMiniProgressFromAudio);
-      audio.addEventListener('durationchange', syncMiniProgressFromAudio);
-      audio.addEventListener('emptied', () => {
-        if (pb) {
-          pb.style.setProperty('--mini-progress', '0%');
-          pb.style.setProperty('--buffered-pct', '0%');
+    if (!miniProgressBound) {
+      miniProgressBound = true;
+      for (const event of ['timeupdate', 'progress', 'canplay', 'playing', 'seeking', 'seeked', 'loadedmetadata', 'durationchange']) {
+        document.addEventListener(event, e => {
+          if (e.target === el.nativeAudio) syncMiniProgressFromAudio();
+        }, true);
+      }
+      document.addEventListener('emptied', e => {
+        if (e.target !== el.nativeAudio) return;
+        const playbar = document.getElementById('playbar');
+        if (playbar) {
+          playbar.style.setProperty('--mini-progress', '0%');
+          playbar.style.setProperty('--buffered-pct', '0%');
         }
         if (typeof window.resetAudioBufferUI === 'function') {
           window.resetAudioBufferUI();
         }
-      });
+      }, true);
     }
     if (pb && !pb._miniScrubBound) {
       pb._miniScrubBound = true;
@@ -9397,6 +9450,7 @@ function bindCoverHoldZoom(wrapEl) {
     const minimize = document.getElementById('window-action-minimize');
     const close = document.getElementById('window-action-close');
     const showMiniButton = document.getElementById('window-action-mini-button');
+    const miniOnAppSwitch = document.getElementById('window-action-mini-on-app-switch');
     const hint = document.getElementById('window-action-mini-hint');
     const error = document.getElementById('window-action-save-error');
     let settings;
@@ -9406,6 +9460,7 @@ function bindCoverHoldZoom(wrapEl) {
       minimize.value = settings.minimize;
       close.value = settings.close;
       showMiniButton.checked = settings.showMiniButton;
+      miniOnAppSwitch.checked = settings.miniOnAppSwitch;
       hint.classList.toggle('hidden', settings.minimize === 'mini' || settings.showMiniButton);
       btnMiniPlayer?.classList.toggle('hidden', !settings.showMiniButton);
     }
@@ -9428,6 +9483,11 @@ function bindCoverHoldZoom(wrapEl) {
       minimize.addEventListener('change', () => saveWindowButtons({ minimize: minimize.value }));
       close.addEventListener('change', () => saveWindowButtons({ close: close.value }));
       showMiniButton.addEventListener('change', () => saveWindowButtons({ showMiniButton: showMiniButton.checked }));
+      if (window.electronAPI.platform === 'win32') {
+        document.getElementById('window-action-mini-on-app-switch-row').classList.remove('hidden');
+        miniOnAppSwitch.disabled = false;
+        miniOnAppSwitch.addEventListener('change', () => saveWindowButtons({ miniOnAppSwitch: miniOnAppSwitch.checked }));
+      }
     }).catch(err => console.warn('Could not load window button settings:', err));
   }
 
@@ -9692,6 +9752,7 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   function runKeyboardShortcut(event) {
+    if (event.code === 'Space' && event.target?.closest?.('#quick-search-overlay button')) return false;
     if (event.code === 'Space' && event.target?.matches?.('.btn-row-play, .sp-card-details')) return false;
     if (areShortcutsDisabled()) return false;
     const selectAll = event.code === 'KeyA' && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
@@ -9794,7 +9855,7 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   window.addEventListener('keyup', (e) => {
-    if (e.target?.closest?.('#blocked-items-dialog')) return;
+    if (e.target?.closest?.('#blocked-items-dialog') || e.target?.closest?.('#quick-search-overlay button')) return;
     if (!areShortcutsDisabled() && e.code === 'Space' && !isTextInput(e.target) && !e.target?.matches?.('.btn-row-play, .sp-card-details')) {
       e.preventDefault();
     }
@@ -10248,6 +10309,7 @@ function bindCoverHoldZoom(wrapEl) {
   function buildHomeCard(track, mode, idx) {
     const card = document.createElement('div');
     card.className = 'my-wave-track-card';
+    if (mode === 'wave') prepareRecommendationOnIntent(card, track);
     if (typeof idx === 'number') card.dataset.index = String(idx);
     const candidates = (typeof coverCandidates === 'function'
       ? coverCandidates(track)
@@ -10294,6 +10356,7 @@ function bindCoverHoldZoom(wrapEl) {
       if (curIdx === focusedIndex) {
         setExact(null);
         if (mode === 'wave') {
+          state.tunedVibe = null;
           state.isRadioQueue = true;
           state.myWaveActive = true;
           const waveQueue = [...myWaveCurrentTracks];
@@ -10376,7 +10439,7 @@ function bindCoverHoldZoom(wrapEl) {
       } else if (mode === 'artists') {
         vibeGrid.innerHTML = `<div class="vibe-empty-hint">Follow some artists to see them here</div>`;
       } else {
-        const cachedVibe = (window.HomeCache && window.HomeCache.get('home_vibe')) || safeJson('swayin_my_wave_cache', null)?.tracks;
+        const cachedVibe = readWaveCache()?.tracks;
         if (!cachedVibe || cachedVibe.length === 0) {
           vibeGrid.innerHTML = getWaveSpinnerHtml();
         }
@@ -10638,13 +10701,13 @@ function bindCoverHoldZoom(wrapEl) {
   }
 
   async function fetchPersonalVibe(forceRefresh = false) {
-    const cachedVibe = !forceRefresh && ((window.HomeCache && window.HomeCache.get('home_vibe')) || safeJson('swayin_my_wave_cache', null)?.tracks);
-    if (cachedVibe && Array.isArray(cachedVibe) && cachedVibe.length > 0) {
-      renderVibeCards(cachedVibe.filter(t => !isTrackBlocked(t) && !isArtistBlocked(t.artist) && !isTrackFailedOrUnavailable(t) && Boolean(getTrackThumbUrl(t))));
+    const cache = !forceRefresh && readWaveCache();
+    if (cache?.tracks?.length) {
+      state.isHotPicks = cache.isHotPicks;
+      state.hotPicksTitle = cache.hotPicksTitle;
+      renderVibeCards(cache.tracks.filter(t => t && getTrackThumbUrl(t)));
       if (typeof renderSpotifyHome === 'function') renderSpotifyHome();
-      const item = window.HomeCache && window.HomeCache.store && window.HomeCache.store['home_vibe'];
-      const ts = (item && item.ts) ? item.ts : (safeJson('swayin_my_wave_cache', null)?.ts || 0);
-      if (Date.now() - ts < 4 * 3600 * 1000) return true;
+      if (myWaveCurrentTracks.length && Date.now() - cache.ts < 4 * 3600 * 1000) return true;
     }
     return await loadHomePage(forceRefresh);
   }
@@ -10677,7 +10740,7 @@ function bindCoverHoldZoom(wrapEl) {
 
     const vibeGrid = document.getElementById('home-vibe-grid');
     const focusedMeta = document.getElementById('my-wave-focused-meta');
-    const cachedVibe = (window.HomeCache && window.HomeCache.get('home_vibe')) || safeJson('swayin_my_wave_cache', null)?.tracks;
+    const cachedVibe = readWaveCache()?.tracks;
 
     if (!isRefresh && focusedMeta && homeMode === 'wave' && myWaveCurrentTracks.length === 0 && (!cachedVibe || cachedVibe.length === 0)) {
       focusedMeta.innerHTML = `
@@ -10694,8 +10757,9 @@ function bindCoverHoldZoom(wrapEl) {
     try {
       const profile = await computeTasteProfile();
       const vibePayload = {
-        history: (state.history || []).slice(0, 30),
-        favorites: (state.favorites || []).slice(0, 25),
+        scope: 'home',
+        history: (state.history || []).slice(0, 30).filter(recommendationFilter()),
+        favorites: (state.favorites || []).slice(0, 25).filter(recommendationFilter()),
         platform: 'youtube',
         limit: 10,
         clientProfile: profile,
@@ -10715,39 +10779,18 @@ function bindCoverHoldZoom(wrapEl) {
 
         const data = await res.json();
         if (data && data.success && Array.isArray(data.tracks) && data.tracks.length > 0) {
-          const seenIds = new Set();
-          const seenKeys = new Set();
-          for (const t of data.tracks) {
-            if (isTrackBlocked(t) || isArtistBlocked(t.artist) || isTrackFailedOrUnavailable(t) || !getTrackThumbUrl(t)) continue;
-            const cid = getTrackCanonicalId(t);
-            const nkey = getTrackNormalizedKey(t.artist, t.title);
-            if (!seenIds.has(cid) && !seenKeys.has(nkey)) {
-              seenIds.add(cid);
-              seenKeys.add(nkey);
-              uniqueTracks.push(t);
-            }
-          }
-          if (uniqueTracks.length > 0) {
-            state.vibeTracks = filterPickedTracks(uniqueTracks);
-            try { localStorage.setItem('swayin_my_wave_cache', JSON.stringify({ ts: Date.now(), tracks: state.vibeTracks })); } catch (_) {}
-            if (window.HomeCache) {
-              window.HomeCache.set('home_vibe', uniqueTracks);
-            }
-          }
+          uniqueTracks = data.tracks.filter(t => t && getTrackThumbUrl(t)).filter(recommendationFilter());
         }
       } catch (_) {}
 
-      state.isHotPicks = false;
-      state.hotPicksTitle = '';
-
-      if (uniqueTracks.length < 5) {
+      let chartTitle = '';
+      if (uniqueTracks.length === 0) {
         try {
           const hotRes = await fetch(`http://127.0.0.1:${state.serverPort}/api/hot?limit=12`);
           const hotData = await hotRes.json();
           if (hotData && hotData.success && Array.isArray(hotData.tracks) && hotData.tracks.length > 0) {
-            uniqueTracks = hotData.tracks.filter(t => !isTrackBlocked(t) && !isArtistBlocked(t.artist) && !isTrackFailedOrUnavailable(t) && Boolean(getTrackThumbUrl(t)));
-            state.isHotPicks = true;
-            state.hotPicksTitle = hotData.title || `Hot picks ${new Date().getFullYear()}`;
+            uniqueTracks = hotData.tracks.filter(t => t && getTrackThumbUrl(t)).filter(recommendationFilter());
+            chartTitle = hotData.title || t('Popular now');
           }
         } catch (_) {}
       }
@@ -10760,7 +10803,7 @@ function bindCoverHoldZoom(wrapEl) {
             if (vibeGrid) {
               vibeGrid.innerHTML = `
                 <div class="my-wave-retry-container" style="display: flex; align-items: center; justify-content: center; gap: 8px; margin: auto; padding: 24px; color: var(--md-sys-color-on-surface-variant); font-size: 14px;">
-                  <span>Couldn't load recommendations</span>
+                  <span>${t('Could not load recommendations. Try refreshing.')}</span>
                   <button class="btn-icon-pill" id="btn-retry-vibe" title="Retry" aria-label="Retry" style="width: 32px; height: 32px;">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                   </button>
@@ -10780,13 +10823,11 @@ function bindCoverHoldZoom(wrapEl) {
         return false;
       }
 
-      if (!state.isHotPicks) uniqueTracks = blendFavoritesIntoWave(uniqueTracks);
-      uniqueTracks = uniqueTracks.filter(t => !isTrackBlocked(t) && !isArtistBlocked(t.artist) && !isTrackFailedOrUnavailable(t) && Boolean(getTrackThumbUrl(t)));
-      setPickedWave(uniqueTracks);
-      try { localStorage.setItem('swayin_my_wave_cache', JSON.stringify({ ts: Date.now(), tracks: state.vibeTracks })); } catch (_) {}
-      if (window.HomeCache) {
-        window.HomeCache.set('home_vibe', uniqueTracks);
-      }
+      state.isHotPicks = !!chartTitle;
+      state.hotPicksTitle = chartTitle;
+      if (!chartTitle) uniqueTracks = blendFavoritesIntoWave(uniqueTracks);
+      setPickedWave(uniqueTracks.filter(t => t && getTrackThumbUrl(t)));
+      saveWaveCache();
       currentWaveFocusedIndex = 0;
       if (typeof renderMadeForYou === 'function') renderMadeForYou();
       if (homeMode === 'wave') {
@@ -10817,7 +10858,7 @@ function bindCoverHoldZoom(wrapEl) {
           if (vibeGrid) {
             vibeGrid.innerHTML = `
               <div class="my-wave-retry-container" style="display: flex; align-items: center; justify-content: center; gap: 8px; margin: auto; padding: 24px; color: var(--md-sys-color-on-surface-variant); font-size: 14px;">
-                <span>Couldn't load recommendations</span>
+                <span>${t('Could not load recommendations. Try refreshing.')}</span>
                 <button class="btn-icon-pill" id="btn-retry-vibe" title="Retry" aria-label="Retry" style="width: 32px; height: 32px;">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
                 </button>
@@ -12941,6 +12982,7 @@ function bindCoverHoldZoom(wrapEl) {
       const sync = () => {
         input.checked = getAdv(key, key !== 'home_chart');
         block.toggleAttribute('data-home-hidden', !input.checked);
+        if (key === 'my_wave') document.getElementById('vibe-panel').hidden = !input.checked;
       };
       sync();
       input.addEventListener('change', () => {
@@ -16414,12 +16456,13 @@ function bindCoverHoldZoom(wrapEl) {
         </div>
       </div>
     `;
-    document.body.appendChild(banner);
+    document.getElementById('vibe-panel').after(banner);
     banner.querySelector('#btn-recap-pc-later').addEventListener('click', () => {
-      dismissRecapInvite(true);
+      banner.classList.add('deferred');
+      banner.querySelector('#btn-recap-pc-watch').focus();
     });
     banner.querySelector('#btn-recap-pc-watch').addEventListener('click', () => {
-      dismissRecapInvite(true);
+      banner.classList.add('hidden');
       openSwayinRecapStory(recapActivePeriod);
     });
     return banner;
@@ -16427,8 +16470,12 @@ function bindCoverHoldZoom(wrapEl) {
 
   function showRecapInvite(period = 'monthly') {
     recapActivePeriod = period === 'yearly' ? 'yearly' : 'monthly';
-    markRecapPeriodSeen(recapActivePeriod);
     const banner = ensureRecapInviteBannerPC();
+    if (typeof t === 'function') {
+      banner.querySelector('.swayin-recap-title').textContent = t('Your Swayin Recap is here');
+      banner.querySelector('#btn-recap-pc-later').textContent = t('Later');
+      banner.querySelector('#btn-recap-pc-watch').textContent = t('Watch');
+    }
     const periodEl = banner.querySelector('#swayin-recap-pc-period');
     const subEl = banner.querySelector('#swayin-recap-pc-sub');
     if (periodEl) {
@@ -16437,57 +16484,27 @@ function bindCoverHoldZoom(wrapEl) {
     if (subEl) {
       subEl.textContent = typeof t === 'function' ? t('See your top tracks, artists, and presets.') : 'See your top tracks, artists, and presets.';
     }
+    banner.classList.remove('deferred');
     banner.classList.remove('hidden');
-    requestAnimationFrame(() => banner.classList.add('visible'));
   }
   window.showRecapInvite = showRecapInvite;
-
-  function dismissRecapInvite(markSeen = true) {
-    if (markSeen) {
-      markRecapPeriodSeen(recapActivePeriod);
-    }
-    const banner = document.getElementById('swayin-recap-pc-banner');
-    if (banner) {
-      banner.classList.remove('visible');
-      setTimeout(() => banner.classList.add('hidden'), 220);
-    }
-  }
 
   function closeSwayinRecapStory() {
     const overlay = document.getElementById('swayin-recap-story-overlay');
     if (!overlay) return;
     overlay.remove();
-    if (!overlay.dataset.played) return;
-    if (el.nativeAudio) {
-      el.nativeAudio.muted = false;
-      try {
-        el.nativeAudio.pause();
-        el.nativeAudio.currentTime = 0;
-        el.nativeAudio.removeAttribute('src');
-        el.nativeAudio.load();
-      } catch (_) {}
-    }
-    if (typeof window.stopAndResetPlayback === 'function') {
-      window.stopAndResetPlayback();
-    } else {
-      state.currentTrack = null;
-      state.isPlaying = false;
-      state.isLoadingTrack = false;
-      document.body.classList.remove('is-playing');
-      if (typeof updateNowPlayingUI === 'function') updateNowPlayingUI(null);
-      if (typeof updatePlayPauseButton === 'function') updatePlayPauseButton(false, false);
-    }
+    overlay.recapPreview.stop();
   }
   window.closeSwayinRecapStory = closeSwayinRecapStory;
 
   async function openSwayinRecapStory(period = 'monthly') {
-    const existing = document.getElementById('swayin-recap-story-overlay');
-    if (existing) existing.remove();
+    closeSwayinRecapStory();
     markRecapPeriodSeen(period);
     recapActivePeriod = period;
     const overlay = document.createElement('div');
     overlay.id = 'swayin-recap-story-overlay';
     overlay.className = 'swayin-recap-story-overlay';
+    overlay.recapPreview = createTrackPreview();
 
     const iframe = document.createElement('iframe');
     iframe.id = 'swayin-recap-iframe';
@@ -16511,6 +16528,8 @@ function bindCoverHoldZoom(wrapEl) {
     if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
     const iframe = document.getElementById('swayin-recap-iframe');
     if (!iframe || e.source !== iframe.contentWindow) return;
+    const overlay = document.getElementById('swayin-recap-story-overlay');
+    if (!overlay) return;
     if (data.type === 'swayin-recap-ready') {
       const stats = typeof window.computeRecapStats === 'function' ? window.computeRecapStats(recapActivePeriod) : null;
       if (iframe && iframe.contentWindow && stats) {
@@ -16518,8 +16537,7 @@ function bindCoverHoldZoom(wrapEl) {
       }
     } else if (data.type === 'swayin-recap-play') {
       const tr = data.track;
-      if (tr && typeof window.playTrack === 'function') {
-        document.getElementById('swayin-recap-story-overlay').dataset.played = 'true';
+      if (tr) {
         const matchFromHist = (state.history || []).find(h => h &&
           ((tr.id && (h.id === tr.id || getTrackCanonicalId(h) === tr.id)) ||
            (h.title === tr.title && h.artist === tr.artist)));
@@ -16532,50 +16550,12 @@ function bindCoverHoldZoom(wrapEl) {
           url: tr.url || '',
           platform: tr.platform || state.platform || 'ytmusic'
         };
-        const audio = el.nativeAudio;
-        const seekRatio = (typeof data.progress === 'number' && data.progress > 0 && data.progress < 1) ? data.progress : 0.45;
-        const wantsMidSeek = data.seekMiddle !== false;
-        const bindRecapMidSeek = () => {
-          if (!audio) return;
-          if (audio._recapSeekHandler) {
-            audio.removeEventListener('loadedmetadata', audio._recapSeekHandler);
-            audio.removeEventListener('canplay', audio._recapSeekHandler);
-            audio._recapSeekHandler = null;
-          }
-          const onReady = () => {
-            if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
-            audio.currentTime = Math.floor(audio.duration * seekRatio);
-            if (audio._recapSeekHandler) {
-              audio.removeEventListener('loadedmetadata', audio._recapSeekHandler);
-              audio.removeEventListener('canplay', audio._recapSeekHandler);
-              audio._recapSeekHandler = null;
-            }
-          };
-          audio._recapSeekHandler = onReady;
-          audio.addEventListener('loadedmetadata', onReady);
-          audio.addEventListener('canplay', onReady);
-        };
-
-        if (!state.currentTrack || !isSameTrack(state.currentTrack, target)) {
-          if (wantsMidSeek) bindRecapMidSeek();
-          window.playTrack(target, [target], 0, 'recap');
-        } else {
-          if ((data.seekMiddle || typeof data.progress === 'number') && audio) {
-            if (Number.isFinite(audio.duration) && audio.duration > 0) {
-              audio.currentTime = Math.floor(audio.duration * seekRatio);
-            } else {
-              bindRecapMidSeek();
-            }
-          }
-          if (audio && audio.paused && typeof window.playSmooth === 'function') {
-            window.playSmooth();
-          }
-        }
+        const progress = Number(data.progress);
+        const seekRatio = data.seekMiddle === false ? 0 : (progress > 0 && progress < 1 ? progress : 0.45);
+        overlay.recapPreview.start(target, {seekRatio});
       }
     } else if (data.type === 'swayin-recap-mute') {
-      if (el.nativeAudio) {
-        el.nativeAudio.muted = Boolean(data.muted);
-      }
+      overlay.recapPreview.setMuted(data.muted);
     } else if (data.type === 'swayin-recap-close') {
       closeSwayinRecapStory();
     }
@@ -16742,6 +16722,16 @@ function bindCoverHoldZoom(wrapEl) {
   function renderQuickSearchResults() {
     const resultsHost = getQuickSearchResultsHost();
     if (!resultsHost) return;
+    const active = document.activeElement;
+    if (active && resultsHost.contains(active)) {
+      // Late results and filter changes replace the buttons, including the focused one.
+      queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        const match = [...resultsHost.querySelectorAll('button')].find(btn => btn.value === active.value);
+        const input = document.getElementById('quick-search-input');
+        (match || input)?.focus();
+      });
+    }
     if (!quickSearchState.query) {
       resultsHost.classList.add('hidden');
       resultsHost.innerHTML = '';
@@ -16765,6 +16755,7 @@ function bindCoverHoldZoom(wrapEl) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'qs-chip' + (quickSearchState.filter === ch.key ? ' active' : '');
+      btn.value = 'filter:' + ch.key;
       btn.textContent = ch.label;
       btn.addEventListener('click', (e) => {
         e.preventDefault();
@@ -16782,6 +16773,7 @@ function bindCoverHoldZoom(wrapEl) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'qs-platform-chip' + (activeQsPlat === p.key ? ' active' : '');
+      btn.value = 'platform:' + p.key;
       btn.setAttribute('data-platform', p.key);
       btn.innerHTML = p.iconHtml;
       const lbl = typeof t === 'function' ? t(p.label) : p.label;
@@ -16838,6 +16830,7 @@ function bindCoverHoldZoom(wrapEl) {
       const visible = filter === 'all' ? ordered.slice(0, limit) : ordered;
       visible.forEach((item, index) => {
         const row = renderRow(item, index, ordered);
+        row.value = label + ':' + (item.id || item.url || JSON.stringify([item.name, item.artist, item.title]));
         renderedCount++;
         if (filter === 'all' && index < exactCount) {
           (label === 'Songs' ? exactTracks : exactOthers).push(row);
@@ -16858,7 +16851,8 @@ function bindCoverHoldZoom(wrapEl) {
     const showArtists = (filter === 'all' || filter === 'artists') && quickSearchState.artists.length > 0;
     if (showArtists) {
       renderSection('Artists', quickSearchState.artists, 3, (artist) => {
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-artist';
         row.innerHTML = `
           <div class="qs-thumb round">
@@ -16885,7 +16879,8 @@ function bindCoverHoldZoom(wrapEl) {
         const thumb = typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(tr) : (tr.thumbnail || tr.cover || '');
         const explicit = typeof isTrackExplicit === 'function' && isTrackExplicit(tr);
         const durText = tr.duration && typeof formatDuration === 'function' ? formatDuration(tr.duration) : '';
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-track';
         row.innerHTML = `
           <div class="qs-thumb">
@@ -16916,7 +16911,8 @@ function bindCoverHoldZoom(wrapEl) {
     if (showAlbums) {
       renderSection('Albums', quickSearchState.albums, 4, (alb) => {
         const sub = alb.year ? `${alb.artist || ''} · ${alb.year}` : (alb.artist || (typeof t === 'function' ? t('Album') : 'Album'));
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-album';
         row.innerHTML = `
           <div class="qs-thumb">
@@ -16940,7 +16936,8 @@ function bindCoverHoldZoom(wrapEl) {
     if (showPlaylists) {
       renderSection('Playlists', quickSearchState.playlists, 4, (pl) => {
         const sub = pl.author ? `By ${pl.author}` : (pl.trackCount ? `${pl.trackCount} songs` : 'Playlist');
-        const row = document.createElement('div');
+        const row = document.createElement('button');
+        row.type = 'button';
         row.className = 'qs-row qs-row-playlist';
         row.innerHTML = `
           <div class="qs-thumb">
@@ -17217,6 +17214,7 @@ function bindCoverHoldZoom(wrapEl) {
       });
     }
 
+    quickSearchState.returnFocus = document.activeElement;
     quickSearchState.open = true;
     overlay.classList.remove('hidden');
     if (typeof syncSearchShortcutBadges === 'function') syncSearchShortcutBadges();
@@ -17277,6 +17275,11 @@ function bindCoverHoldZoom(wrapEl) {
       overlay.classList.add('hidden');
     }
     if (input) input.blur();
+    const previousFocus = quickSearchState.returnFocus;
+    quickSearchState.returnFocus = null;
+    if (previousFocus?.isConnected && previousFocus !== el.searchInput && previousFocus !== document.body) {
+      previousFocus.focus({preventScroll:true});
+    } else document.getElementById('search-icon-btn')?.focus({preventScroll:true});
     if (typeof syncSearchShortcutBadges === 'function') syncSearchShortcutBadges();
   }
 
@@ -17288,9 +17291,6 @@ function bindCoverHoldZoom(wrapEl) {
     }
   }
 
-  function submitQuickSearch() {
-    return;
-  }
 
   function initCompactRailTooltips() {
     if (window.__swayinCompactRailTooltipsInit) return;
@@ -17425,6 +17425,17 @@ function bindCoverHoldZoom(wrapEl) {
     const historyHost = el.quickSearchHistory || document.getElementById('quick-search-history');
     const resultsHost = getQuickSearchResultsHost();
     if (!overlay || !input) return;
+    containDialogFocus(overlay);
+    overlay.addEventListener('keydown', event => {
+      if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+      const rows = [...overlay.querySelectorAll('.qs-row')];
+      if (!rows.length) return;
+      const current = rows.indexOf(document.activeElement);
+      const next = current + (event.key === 'ArrowDown' ? 1 : -1);
+      event.preventDefault();
+      event.stopPropagation();
+      (current < 0 && next < 0 ? rows.at(-1) : rows[next] || input).focus();
+    });
 
     const topBadge = document.getElementById('search-shortcut-badge');
     const qsBadge = document.getElementById('quick-search-shortcut-badge');
@@ -17512,6 +17523,8 @@ function bindCoverHoldZoom(wrapEl) {
       if (e.key === 'Enter' || e.code === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
+        if (quickSearchState.debounceTimer) scheduleQuickSearch(input.value, true);
+        else overlay.querySelector('.qs-row')?.click();
       } else if (e.key === 'Escape' || e.code === 'Escape') {
         e.preventDefault();
         e.stopPropagation();

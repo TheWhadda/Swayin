@@ -67,6 +67,42 @@ app.on('browser-window-created', (_, win) => {
         if (check.status === 'rejected') console.error(check.reason);
       }
       if (checks.some(check => check.status === 'rejected')) return app.exit(1);
+      const autoMini = await run(`(async () => {
+        const row = document.getElementById('window-action-mini-on-app-switch-row');
+        const toggle = document.getElementById('window-action-mini-on-app-switch');
+        if (window.electronAPI.platform !== 'win32') return row.classList.contains('hidden');
+        const initial = [row.classList.contains('hidden'), toggle.disabled, toggle.checked];
+        const set = async checked => {
+          toggle.click();
+          for (let i = 0; i < 100; i++) {
+            const settings = await window.electronAPI.getWindowButtons();
+            if (settings.miniOnAppSwitch === checked) return settings.miniOnAppSwitch;
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          throw Error('App switching setting was not saved');
+        };
+        return [initial, await set(true), await set(false)];
+      })()`);
+      assert.deepEqual(autoMini, process.platform === 'win32' ? [[false, false, false], true, false] : true);
+      if (process.platform === 'win32') {
+        await run("window.openSettingsModal('interface')");
+        const settingsVisible = () => run("document.getElementById('view-settings').getClientRects().length > 0");
+        assert.ok(await settingsVisible());
+        await run('window.electronAPI.minimizeWindow()');
+        const waitForMini = async expected => {
+          for (let i = 0; i < 100; i++) {
+            if (await run("document.body.classList.contains('mini')") === expected) return;
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          assert.fail('Mini mode did not change');
+        };
+        await waitForMini(true);
+        assert.equal(await settingsVisible(), false, 'Settings must not cover the mini player');
+        assert.ok(await run("document.getElementById('btn-mini-player-back').offsetWidth > 0"));
+        await run("document.getElementById('btn-mini-player-back').click()");
+        await waitForMini(false);
+        assert.ok(await settingsVisible(), 'Restore the open settings when expanding');
+      }
       console.log('CUSTOM_CHECK window titlebar passed');
       app.exit(0);
     } catch (error) {

@@ -9,7 +9,8 @@ const other = {id:'three', artist:'Ben', title:'Blue'};
 
 function player(disk) {
   const ctx = {
-    window:{}, MIX_KEY:'swayin_daily_mixes', state:{currentTrack:song},
+    window:{}, MIX_KEY:'swayin_daily_mixes', state:{currentTrack:song}, myWaveCurrentTracks:[],
+    recommendationFilter:()=>()=>true,
     localStorage:{getItem:key=>disk.get(key), setItem:(key,value)=>disk.set(key,value)}
   };
   function load(file, start, end) {

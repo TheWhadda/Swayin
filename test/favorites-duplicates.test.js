@@ -12,6 +12,7 @@ function setup(favorites, query = '') {
     document:{querySelectorAll:()=>[], getElementById:()=>null, querySelector:()=>null},
     localStorage:{getItem:()=>null, setItem(){}}, setTimeout(){}, isStaticTikTokTrack:()=>false,
     sortTracks:list=>list, floatPinned:(_,list)=>list, pinScopeFor:()=>'', getTrackSortMode:()=>'manual',
+    favoritesRecsCached: null,
     renderTracks(el,list){ctx.rows = el._virtualTracks = Array.from(list)},
     playCollectionTracks(list){ctx.queue = Array.from(list)},
     enableTrackSort(options){ctx.reorder = options.onReorder}
@@ -37,6 +38,16 @@ function setup(favorites, query = '') {
   ctx.renderFavoritesView();
   return ctx;
 }
+
+test('Russian song counts and durations work offline',()=>{
+  const ctx=setup([]);
+  ctx.localStorage.getItem=k=>k==='swayin_ui_lang'?'ru':null;
+  ctx.updateFavoritesSubtitle([{duration:200},{duration:220}]);
+  assert.match(ctx.el.favoritesSubtitle.textContent,/2 трека, 7 мин/);
+  for(const [count,unit] of [[1,'трек'],[11,'треков'],[22,'трека'],[25,'треков']]){
+    assert.equal(ctx.formatSongCount(count),count+' '+unit);
+  }
+});
 
 test('favorites show and play a bilingual recording once without rewriting the library', () => {
   const saved = [song,alias];

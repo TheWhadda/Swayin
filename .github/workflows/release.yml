@@ -98,7 +98,7 @@ jobs:
     concurrency: swayin-pages
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url || steps.deployment_final.outputs.page_url }}
     permissions:
       contents: read
       pages: write
@@ -125,4 +125,19 @@ jobs:
         with:
           path: stable/docs
       - id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      # The upload can finish before the Pages artifact lookup sees it.
+      - name: Wait for Pages artifact indexing
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 15
+      - id: deployment_retry
+        if: steps.deployment.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Give Pages more time to index the artifact
+        if: steps.deployment_retry.outcome == 'failure'
+        run: sleep 45
+      - id: deployment_final
+        if: steps.deployment_retry.outcome == 'failure'
         uses: actions/deploy-pages@v4

@@ -1136,7 +1136,7 @@
       launcherSwitch.setAttribute('aria-checked', launcherOn ? 'true' : 'false');
     });
 
-    initLauncher();
+    const launcherReady = initLauncher();
 
     /* ───── spotify import ───── */
 
@@ -1192,7 +1192,7 @@
         await runSpotifyLookup();
       }
 
-      nextBtnText.textContent = 'All set';
+      nextBtnText.textContent = document.documentElement.lang === 'ru' ? 'Готово' : 'All set';
       nextBtnIcon.innerHTML = ICON_CHECK;
 
       const detail = {
@@ -1369,7 +1369,23 @@
       { code: 'zu', name: 'Zulu', flag: '🇿🇦' }
     ];
 
+    const welcomeRu = {
+      'Skip':'Пропустить', 'Continue':'Продолжить', 'Free, open-source music player.':'Бесплатный музыкальный плеер с открытым кодом.',
+      'Open source':'Открытый код', 'No ads':'Без рекламы', 'No tracking':'Без отслеживания',
+      'Offline mode':'Офлайн-режим', 'Local files':'Локальные файлы', '8+ services':'8+ сервисов',
+      'Search language...':'Поиск языка…', 'Choose your look':'Выберите оформление',
+      'Dark':'Тёмная', 'Light':'Светлая', 'Purple':'Фиолетовая', 'Custom':'Своя тема',
+      'Make it yours':'Настройте плеер', 'Change anytime in Settings':'Можно изменить в настройках',
+      'Local library':'Локальная медиатека', 'Custom background':'Свой фон', 'Arrow cursor':'Курсор-стрелка',
+      'Performance mode':'Режим производительности', 'Add to launcher':'Быстрый запуск',
+      'Open Swayin by searching.':'Открывайте Swayin через поиск.', 'Music player':'Музыкальный плеер',
+      'Start menu shortcut':'Ярлык в меню «Пуск»', 'Open Swayin by searching in Start.':'Находите Swayin через поиск в меню «Пуск».',
+      'Applications folder':'Папка «Программы»', 'Keep Swayin in Applications for Launchpad and Spotlight.':'Поместите Swayin в «Программы» для запуска через Launchpad и Spotlight.',
+      'Applications menu entry':'Ярлык в меню приложений', 'Add Swayin to your applications menu.':'Добавьте Swayin в меню приложений.',
+      'Connect':'Подключение', 'Optional':'По желанию', 'Import from Spotify':'Импорт из Spotify'
+    };
     async function translateWelcome(lang) {
+      document.documentElement.lang = lang;
       bridge.set('swayin_ui_lang', lang);
       const found = TRANSLATION_LANGUAGES.find(l => l.code === lang);
       const langBtnLabel = document.getElementById('langBtnLabel');
@@ -1377,6 +1393,8 @@
         langBtnLabel.textContent = found ? `${found.flag} ${found.name}` : `🌐 ${lang}`;
       }
 
+      await launcherReady.catch(() => {});
+      if (lang !== document.documentElement.lang) return;
       const elements = document.querySelectorAll('[data-i18n]');
       const attrElements = document.querySelectorAll('[data-i18n-attr]');
 
@@ -1389,14 +1407,18 @@
         if (!el._origAttrs[attr]) el._origAttrs[attr] = el.getAttribute(attr) || '';
       });
 
-      if (lang === 'en') {
+      if (lang === 'en' || lang === 'ru') {
+        const label = key => lang === 'ru' ? welcomeRu[key] || key : key;
         elements.forEach(el => {
-          if (el._origText) el.textContent = el._origText;
+          if (el._origText) el.textContent = label(el._origText);
         });
         attrElements.forEach(el => {
           const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
-          if (el._origAttrs && el._origAttrs[attr]) el.setAttribute(attr, el._origAttrs[attr]);
+          if (el._origAttrs && el._origAttrs[attr]) el.setAttribute(attr, label(el._origAttrs[attr]));
         });
+        nextBtnText._contLabel = label('Continue');
+        nextBtnText._lastLabel = lang === 'ru' ? 'Начать' : "Let's go";
+        updateNextButton();
         return;
       }
 
@@ -1423,6 +1445,7 @@
           body: JSON.stringify({ target: lang, texts })
         });
         const data = await res.json();
+        if (lang !== document.documentElement.lang) return;
         if (data && data.success && Array.isArray(data.translations)) {
           const map = {};
           texts.forEach((orig, idx) => {
@@ -1433,6 +1456,9 @@
               el.textContent = map[el._origText];
             }
           });
+          nextBtnText._contLabel = map.Continue;
+          nextBtnText._lastLabel = null;
+          updateNextButton();
           attrElements.forEach(el => {
             const attr = el.getAttribute('data-i18n-attr') || 'placeholder';
             const val = el._origAttrs && el._origAttrs[attr];

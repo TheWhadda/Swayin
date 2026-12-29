@@ -316,27 +316,30 @@
 
     const targetTime = Number(payload.currentTime) || 0;
     const shouldPlay = payload.isPlaying !== false;
-    const seekAfterLoad = () => {
-      if (!el || !el.nativeAudio) return;
+    const track = rawQueue[qIdx];
+    const seekAfterLoad = started => {
+      const audio = el?.nativeAudio;
+      if (!started || state.currentTrack !== track || !audio) return;
       const applyPos = () => {
+        if (state.currentTrack !== track || el.nativeAudio !== audio) return;
         if (targetTime > 1 && Number.isFinite(targetTime)) {
-          try { el.nativeAudio.currentTime = targetTime; } catch (_) {}
+          try { audio.currentTime = targetTime; } catch (_) {}
         }
         if (!shouldPlay && typeof pauseSmooth === 'function') {
           pauseSmooth();
         }
       };
-      if (el.nativeAudio.readyState >= 1) {
+      if (audio.readyState >= 1) {
         applyPos();
       } else {
-        el.nativeAudio.addEventListener('loadedmetadata', applyPos, { once: true });
+        audio.addEventListener('loadedmetadata', applyPos, { once: true });
+      }
+      if (typeof showToast === 'function' && sourceLabel) {
+        showToast(`${tr('Synced from')} ${sourceLabel}`, 'info');
       }
     };
 
-    Promise.resolve(playTrack(rawQueue[qIdx], rawQueue, qIdx, 'queue')).then(seekAfterLoad).catch(() => {});
-    if (typeof showToast === 'function' && sourceLabel) {
-      showToast(`${tr('Synced from')} ${sourceLabel}`, 'info');
-    }
+    Promise.resolve(playTrack(track, rawQueue, qIdx, 'queue')).then(seekAfterLoad).catch(() => {});
   }
 
   function formatMergeSummary(addedTracks, addedPlaylists) {
@@ -794,11 +797,10 @@
       }
     });
 
-    if (el && el.nativeAudio) {
-      el.nativeAudio.addEventListener('play', pushPlaybackSnapshotToMain);
-      el.nativeAudio.addEventListener('pause', pushPlaybackSnapshotToMain);
-      el.nativeAudio.addEventListener('seeked', pushPlaybackSnapshotToMain);
-      el.nativeAudio.addEventListener('loadedmetadata', pushPlaybackSnapshotToMain);
+    for (const event of ['play', 'pause', 'seeked', 'loadedmetadata']) {
+      document.addEventListener(event, e => {
+        if (e.target === el?.nativeAudio) pushPlaybackSnapshotToMain();
+      }, true);
     }
 
     setInterval(() => {

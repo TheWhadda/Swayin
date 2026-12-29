@@ -137,6 +137,10 @@ app.on('browser-window-created', (_,win) => {
           return getComputedStyle(document.getElementById('sp-chart-sec')).display !== 'none';
         })()`);
         assert.equal(changes,true);
+        await win.webContents.executeJavaScript(`(() => {
+          localStorage.setItem('swayin_vibe_preferences',JSON.stringify({mode:'familiar', language:'native', native:'ru'}));
+          localStorage.setItem('swayin_cache_wave_languages_v1','[]');
+        })()`);
         await new Promise(resolve=>setTimeout(resolve,500));
         assert.ok(chartRequests>0,'Re-enabling chart starts a request');
         homeReloaded = true;
@@ -177,6 +181,16 @@ app.on('browser-window-created', (_,win) => {
       assert.notEqual(bounds.thumb,bounds.background,'Switch thumb must contrast with the track');
       assert.notEqual(bounds.background,'rgba(0, 0, 0, 0)','Enabled switches must have a visible track');
       assert.ok(bounds.fits,'Settings labels and switches fit without overlap');
+      const panel = await win.webContents.executeJavaScript(`(() => {
+        const form = document.getElementById('vibe-panel');
+        return {
+          action: form.querySelector('button span:last-child').textContent,
+          options: [...form.elements].filter(el=>el.name).map(el=>el.value),
+          selected: form.elements.mode.value,
+          cache: localStorage.getItem('swayin_cache_wave_languages_v1')
+        };
+      })()`);
+      assert.deepEqual(panel, {action:'Start Swayin', options:['mix','familiar','discover'], selected:'familiar', cache:null});
       console.log('CUSTOM_CHECK home controls',bounds);
       app.exit(0);
     } catch (e) { console.error(e); app.exit(1); }
