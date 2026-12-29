@@ -12,7 +12,7 @@ const other = { ...savedCreep, id: 'karma-police', title: 'Karma Police' };
 
 function setup(favorites) {
   const section = { classList: { add() {}, toggle() {} } };
-  const list = { children: [], appendChild(row) { this.children.push(row); } };
+  const list = { children: [], removeAttribute(){}, appendChild(row) { this.children.push(row); } };
   Object.defineProperty(list, 'innerHTML', { set() { this.children = []; } });
   let requests = 0;
   const ctx = vm.createContext({
@@ -20,6 +20,8 @@ function setup(favorites) {
     document: { getElementById: id => id === 'favorites-recs-list' ? list : section },
     localStorage: { getItem: () => null },
     isStaticTikTokTrack: () => false,
+    getWaveAvoid: () => ({ids:[],keys:[],artists:[]}),
+    normalizeArtistName: String, isTrackBlocked:()=>false, isArtistBlocked:()=>false, isTrackFailedOrUnavailable:()=>false,
     createTrackRow: (track, index, currentId, context, queue) => ({
       track, queue, querySelector: () => null
     }),
@@ -29,7 +31,7 @@ function setup(favorites) {
     }
   });
   for (const [first, last] of [
-    ['function getTrackCanonicalId(', 'function isSameTrack('],
+    ['function hasManualRecording(', 'function getTrackTrims('],
     ['function getTitleOnlyKey(', 'function getCoreTitleRoot('],
     ['var favoritesRecsCached', 'var btnRefreshFavoritesRecs']
   ]) {

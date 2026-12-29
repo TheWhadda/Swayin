@@ -703,13 +703,42 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
   }
 
 
+  const focusBoundaries = new WeakSet();
+  function containDialogFocus(panel) {
+    if (focusBoundaries.has(panel)) return;
+    focusBoundaries.add(panel);
+    panel.setAttribute('role','dialog');
+    panel.setAttribute('aria-modal','true');
+    panel.addEventListener('keydown', event => {
+      if (event.key !== 'Tab') return;
+      const focusable = [...panel.querySelectorAll('button,input,textarea,select,a[href],[tabindex]')]
+        .filter(node => node.tabIndex >= 0 && !node.disabled && !node.closest('[inert]') &&
+          node.checkVisibility({visibilityProperty:true}));
+      const index = focusable.indexOf(document.activeElement);
+      if (index < 0 || (event.shiftKey ? index === 0 : index === focusable.length - 1)) {
+        event.preventDefault();
+        (event.shiftKey ? focusable.at(-1) : focusable[0])?.focus();
+      }
+    });
+  }
+
   function openModal(elModal) {
     if (!elModal) return;
     if (elModal._closeTimer) { clearTimeout(elModal._closeTimer); elModal._closeTimer = null; }
+    containDialogFocus(elModal);
+    if (!elModal.contains(document.activeElement)) elModal._returnFocus = document.activeElement;
+    elModal.inert = false;
     elModal.classList.remove('hidden');
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
+        if (elModal.inert || elModal.classList.contains('hidden')) return;
         elModal.classList.add('visible');
+        if (!elModal.contains(document.activeElement)) {
+          const first = [...elModal.querySelectorAll('input,button,textarea,select,[tabindex]')]
+            .find(node => !node.disabled && node.tabIndex >= 0 && node.checkVisibility({visibilityProperty:true}));
+          elModal.tabIndex = -1;
+          (first || elModal).focus({preventScroll:true});
+        }
       });
     });
     if (elModal.id === 'audio-settings-modal' || elModal.id === 'audio-editor' || elModal.classList.contains('audio-settings-modal')) {
@@ -732,6 +761,9 @@ window.verifyAndApplyPromocode = verifyAndApplyPromocode;
       }
     }
     elModal.classList.remove('visible');
+    elModal.inert = true;
+    elModal._returnFocus?.focus({preventScroll:true});
+    elModal._returnFocus = null;
     if (elModal._closeTimer) clearTimeout(elModal._closeTimer);
     elModal._closeTimer = setTimeout(() => {
       elModal._closeTimer = null;

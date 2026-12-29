@@ -110,41 +110,56 @@
     }
   }
 
-  function drainQueue() {
+  // A later batch must replay failed changes before applying newer edits.
+  let retryOps = [];
+  function drainQueue(retry = false) {
     flushScheduled = false;
-    if (!db || pendingOps.length === 0) return activeFlushPromise;
+    if (!db || (!pendingOps.length && !(retry && retryOps.length))) return activeFlushPromise;
     const batch = pendingOps;
     pendingOps = [];
-    activeFlushPromise = activeFlushPromise.then(() => new Promise((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        for (let i = 0; i < batch.length; i++) {
-          const op = batch[i];
-          if (op.type === 'set') {
-            store.put(op.value, op.key);
-          } else if (op.type === 'remove') {
-            store.delete(op.key);
-          } else if (op.type === 'clear') {
-            store.clear();
-            store.put('1', MIGRATION_KEY);
+    activeFlushPromise = activeFlushPromise.then(async () => {
+      const ops = retryOps.concat(batch);
+      const saved = await new Promise(resolve => {
+        let tx;
+        try {
+          tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.oncomplete = () => resolve(true);
+          tx.onabort = () => resolve(false);
+          const store = tx.objectStore(STORE_NAME);
+          for (const op of ops) {
+            if (op.type === 'set') store.put(op.value, op.key);
+            else if (op.type === 'remove') store.delete(op.key);
+            else if (op.type === 'clear') {
+              store.clear();
+              store.put('1', MIGRATION_KEY);
+            }
           }
+        } catch {
+          try { tx?.abort(); } catch {}
+          resolve(false);
         }
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-        tx.onabort = () => resolve();
-      } catch (_) {
-        resolve();
+      });
+      const recovering = retryOps.length > 0;
+      if (!saved) {
+        // Keep only the latest operation per key during prolonged failures.
+        const latest = new Map();
+        for (const op of ops) {
+          if (op.type === 'clear') latest.clear();
+          latest.set(op.key, op);
+        }
+        retryOps = [...latest.values()];
+        window.dispatchEvent(new CustomEvent('swayin-storage-error'));
+      } else if (recovering) {
+        retryOps = [];
+        window.dispatchEvent(new CustomEvent('swayin-storage-saved'));
       }
-    }));
+      return saved;
+    });
     return activeFlushPromise;
   }
 
-  function flushIdbStorage() {
-    if (pendingOps.length > 0) {
-      return drainQueue().then(() => (pendingOps.length > 0 ? flushIdbStorage() : undefined));
-    }
-    return activeFlushPromise;
+  async function flushIdbStorage() {
+    return drainQueue(true);
   }
 
   function installLocalStorageProxy() {
@@ -324,5 +339,15 @@
     return initPromise;
   }
 
+  const warning = document.getElementById('profile-save-warning');
+  if (warning) {
+    window.addEventListener('swayin-storage-error', () => { warning.hidden = false; });
+    window.addEventListener('swayin-storage-saved', () => { warning.hidden = true; });
+    const retry = warning.querySelector('button');
+    retry.addEventListener('click', async () => {
+      retry.disabled = true;
+      try { await flushIdbStorage(); } finally { retry.disabled = false; }
+    });
+  }
   window.initStorageShim = initStorageShim;
 })();

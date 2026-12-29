@@ -1957,17 +1957,27 @@ window.HomeCache = HomeCache;
     return { ...track, addedAt: Date.now() };
   }
 
+  function formatSongCount(count, noun = 'song') {
+    if (localStorage.getItem('swayin_ui_lang') === 'ru') {
+      const form = new Intl.PluralRules('ru').select(count);
+      return count + ' ' + (form === 'one' ? 'трек' : form === 'few' ? 'трека' : 'треков');
+    }
+    return count + ' ' + noun + (count === 1 ? '' : 's');
+  }
+
   function updateFavoritesSubtitle(tracks, matched = null) {
     const totalSec = tracks.reduce((acc, t) => acc + (Number(t && t.duration) || 0), 0);
     const totalMin = Math.round(totalSec / 60);
     const hrs = Math.floor(totalSec / 3600);
     const mins = Math.floor((totalSec % 3600) / 60);
-    const totalDurStr = totalSec > 0 ? (hrs > 0 ? `, ${hrs} hr ${mins} min` : `, ${totalMin || 1} min`) : '';
-    const userNick = localStorage.getItem('swayin_user_nickname') || 'User';
+    const ru = localStorage.getItem('swayin_ui_lang') === 'ru';
+    const hrsUnit = ru ? 'ч' : 'hr', minUnit = ru ? 'мин' : 'min';
+    const totalDurStr = totalSec > 0 ? (hrs > 0 ? `, ${hrs} ${hrsUnit} ${mins} ${minUnit}` : `, ${totalMin || 1} ${minUnit}`) : '';
+    const userNick = localStorage.getItem('swayin_user_nickname') || (ru ? 'Пользователь' : 'User');
     if (el.favoritesSubtitle) {
-      el.favoritesSubtitle.textContent = matched != null
-        ? `${userNick} • ${matched} of ${tracks.length} songs${totalDurStr}`
-        : `${userNick} • ${tracks.length} songs${totalDurStr}`;
+      const count = matched == null ? formatSongCount(tracks.length)
+        : ru ? `${matched} из ${tracks.length}` : `${matched} of ${tracks.length} songs`;
+      el.favoritesSubtitle.textContent = `${userNick} • ${count}${totalDurStr}`;
     }
   }
 
@@ -2350,18 +2360,56 @@ window.HomeCache = HomeCache;
 
   var favoritesRecsCached = null;
 
+  function recommendationFilter(existing = [], avoid = getWaveAvoid()) {
+    const ids = new Set(avoid.ids);
+    const keys = new Set(avoid.keys);
+    const artists = new Set(avoid.artists.map(normalizeArtistName));
+    const titles = new Map();
+    const recordings = new Map();
+    function remember(track) {
+      if (!track) return;
+      if (track.id) ids.add(track.id);
+      ids.add(getTrackCanonicalId(track));
+      const title = getTrackNormalizedKey(track.artist, track.title);
+      if (!titles.has(title)) titles.set(title, []);
+      titles.get(title).push(track);
+      const key = favoriteRecordingKey(track);
+      if (key) {
+        if (!recordings.has(key)) recordings.set(key, []);
+        recordings.get(key).push(track);
+      }
+    }
+    existing.forEach(remember);
+    return track => {
+      if (!track || ids.has(track.id) || ids.has(getTrackCanonicalId(track)) ||
+          keys.has(getTrackNormalizedKey(track.artist, track.title)) ||
+          artists.has(normalizeArtistName(track.artist)) ||
+          isTrackBlocked(track) || isArtistBlocked(track.artist) || isTrackFailedOrUnavailable(track)) return false;
+      const matches = recordings.get(favoriteRecordingKey(track));
+      if (matches?.some(other => isSameFavoriteTrack(track, other))) return false;
+      // The same song on a single and an album can differ by a couple of seconds.
+      // Manual sources and materially different durations are separate versions.
+      const sameTitle = titles.get(getTrackNormalizedKey(track.artist, track.title));
+      if (!hasManualRecording(track) && sameTitle?.some(other => !hasManualRecording(other) &&
+          (!track.duration || !other.duration || Math.abs(track.duration - other.duration) <= 2))) return false;
+      remember(track);
+      return true;
+    };
+  }
+
+  function showRecsUnavailable(list, section, empty = false) {
+    section.classList.remove('hidden');
+    list._renderedRecs = null;
+    list.textContent = empty ? t('No new suggestions. Try refreshing.') : t('Could not load recommendations. Try refreshing.');
+    list.setAttribute('role','status');
+  }
+
   function renderFavoritesRecsRows(recs, listEl, sec) {
     if (!listEl) return;
-    const favorites = state.favorites.filter(Boolean);
-    const existingIds = new Set(favorites.map(track => track.id).filter(Boolean));
-    const existingCanon = new Set(favorites.map(getTrackCanonicalId));
-    const existingKeys = new Set(favorites.map(track => getTrackNormalizedKey(track.artist, track.title)));
-    recs = recs.filter(track => track &&
-      !existingIds.has(track.id) &&
-      !existingCanon.has(getTrackCanonicalId(track)) &&
-      !existingKeys.has(getTrackNormalizedKey(track.artist, track.title))
-    ).slice(0, 10);
-    if (sec) sec.classList.toggle('hidden', recs.length === 0);
+    listEl.removeAttribute('role');
+    recs = recs.filter(recommendationFilter(state.favorites)).slice(0, 10);
+    if (!recs.length) return showRecsUnavailable(listEl, sec, true);
+    if (sec) sec.classList.toggle('hidden', false);
     const rendered = listEl._renderedRecs;
     if (rendered?.length === recs.length && recs.every((track, i) => track === rendered[i])) return;
     listEl._renderedRecs = recs;
@@ -2409,7 +2457,8 @@ window.HomeCache = HomeCache;
       return;
     }
 
-    const rawSeeds = [...state.favorites.slice(0, 3), ...state.favorites.slice(-3)];
+    const eligible = state.favorites.filter(recommendationFilter());
+    const rawSeeds = [...eligible.slice(0, 3), ...eligible.slice(-3)];
     const seedMap = new Map();
     for (const t of rawSeeds) {
       if (!t) continue;
@@ -2425,28 +2474,25 @@ window.HomeCache = HomeCache;
     }
     const seeds = Array.from(seedMap.values());
 
-    const avoid = {
-      ids: state.favorites.map(t => t && t.id).filter(Boolean),
-      keys: state.favorites.map(t => t && (typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : `${t.artist} - ${t.title}`)).filter(Boolean)
-    };
-
+    const avoid = getWaveAvoid();
+    avoid.ids.push(...state.favorites.map(track => track?.id).filter(Boolean));
     let recs = [];
     try {
       const port = state.serverPort || 38472;
       const res = await fetch(`http://127.0.0.1:${port}/api/vibe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seeds, avoid, limit: 10, refresh: forceRefresh })
+        body: JSON.stringify({ seeds, avoid, scope: 'favorites', limit: 10, refresh: forceRefresh })
       });
       const data = await res.json();
-      if (data && data.success && Array.isArray(data.tracks)) {
-        recs = data.tracks;
-      }
-    } catch (err) {
-      console.error('Failed to fetch favorites recommendations', err);
+      if (!data.success || !Array.isArray(data.tracks)) throw new Error('Recommendations unavailable');
+      recs = data.tracks;
+    } catch {
+      favoritesRecsCached = null;
+      if (state.currentView === 'favorites') showRecsUnavailable(listEl, sec);
+      return;
     }
-
-    favoritesRecsCached = recs;
+    favoritesRecsCached = recs.length ? recs : null;
     if (state.currentView === 'favorites') {
       renderFavoritesRecsRows(recs, listEl, sec);
     }
@@ -4998,14 +5044,14 @@ window.HomeCache = HomeCache;
 
   function renderPlaylistRecsRows(recs, pl, listEl, sec) {
     if (!listEl) return;
-    if (listEl._renderedRecs === recs && listEl.children.length > 0) return;
+    listEl.removeAttribute('role');
+    recs = recs.filter(recommendationFilter(pl.tracks)).slice(0,10);
     listEl._renderedRecs = recs;
     listEl.innerHTML = '';
     listEl.style.paddingTop = '0px';
     listEl.style.paddingBottom = '0px';
     if (!Array.isArray(recs) || recs.length === 0) {
-      if (sec) sec.classList.add('hidden');
-      return;
+      return showRecsUnavailable(listEl, sec, true);
     }
     if (sec) sec.classList.remove('hidden');
 
@@ -5017,7 +5063,7 @@ window.HomeCache = HomeCache;
         const addBtn = document.createElement('button');
         addBtn.type = 'button';
         addBtn.className = 'btn-add-rec-to-pl';
-        addBtn.title = 'Add to playlist';
+        addBtn.title = t('Add to playlist');
         addBtn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path fill="currentColor" d="M12.0205 3.25C12.4347 3.25005 12.7705 3.58582 12.7705 4V11.25H20C20.4142 11.25 20.75 11.5858 20.75 12C20.75 12.4142 20.4142 12.75 20 12.75H12.7705V20C12.7705 20.4142 12.4347 20.75 12.0205 20.75C11.6063 20.75 11.2705 20.4142 11.2705 20V12.75H4C3.58579 12.75 3.25 12.4142 3.25 12C3.25 11.5858 3.58579 11.25 4 11.25H11.2705V4C11.2705 3.58579 11.6063 3.25 12.0205 3.25Z"/></svg>';
         addBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
@@ -5063,7 +5109,8 @@ window.HomeCache = HomeCache;
       return;
     }
 
-    const rawSeeds = [...pl.tracks.slice(0, 3), ...pl.tracks.slice(-3)];
+    const eligible = pl.tracks.filter(recommendationFilter());
+    const rawSeeds = [...eligible.slice(0, 3), ...eligible.slice(-3)];
     const seedMap = new Map();
     for (const t of rawSeeds) {
       if (!t) continue;
@@ -5079,40 +5126,26 @@ window.HomeCache = HomeCache;
     }
     const seeds = Array.from(seedMap.values());
 
-    const avoid = {
-      ids: pl.tracks.map(t => t && t.id).filter(Boolean),
-      keys: pl.tracks.map(t => t && (typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : `${t.artist} - ${t.title}`)).filter(Boolean)
-    };
-
-    let recs = [];
+    const avoid = getWaveAvoid();
+    avoid.ids.push(...pl.tracks.map(track => track?.id).filter(Boolean));
+    let recs;
     try {
       const port = state.serverPort || 38472;
       const res = await fetch(`http://127.0.0.1:${port}/api/vibe`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seeds, avoid, limit: 10, refresh: forceRefresh })
+        body: JSON.stringify({ seeds, avoid, scope: 'playlist:' + pl.id, limit: 10, refresh: forceRefresh })
       });
       const data = await res.json();
-      if (data && data.success && Array.isArray(data.tracks)) {
-        const existingIds = new Set(pl.tracks.map(t => t && t.id).filter(Boolean));
-        const existingCanon = new Set(pl.tracks.map(t => t && (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : t.id)).filter(Boolean));
-        const existingKeys = new Set(pl.tracks.map(t => t && (typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : '')).filter(Boolean));
-
-        recs = data.tracks.filter(t => {
-          if (!t) return false;
-          const cid = typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : t.id;
-          const k = typeof getTrackNormalizedKey === 'function' ? getTrackNormalizedKey(t.artist, t.title) : '';
-          if (t.id && existingIds.has(t.id)) return false;
-          if (cid && existingCanon.has(cid)) return false;
-          if (k && existingKeys.has(k)) return false;
-          return true;
-        }).slice(0, 10);
-      }
-    } catch (err) {
-      console.error('Failed to fetch playlist recommendations', err);
+      if (!data.success || !Array.isArray(data.tracks)) throw new Error('Recommendations unavailable');
+      recs = data.tracks;
+    } catch {
+      playlistRecsCache.delete(pl.id);
+      if (state.currentPlaylistId === pl.id) showRecsUnavailable(listEl, sec);
+      return;
     }
-
-    playlistRecsCache.set(pl.id, recs);
+    if (recs.length) playlistRecsCache.set(pl.id, recs);
+    else playlistRecsCache.delete(pl.id);
     if (state.currentPlaylistId === pl.id) {
       renderPlaylistRecsRows(recs, pl, listEl, sec);
     }
@@ -7257,7 +7290,7 @@ window.HomeCache = HomeCache;
       const pl = getPlaylistById(state.currentPlaylistId);
       if (!pl || !pl.tracks || pl.tracks.length === 0) return;
       const list = sortTracksFor('playlist', pl.tracks, pl.id);
-      playCollectionTracks(list, 'playlist', true);
+      playCollectionTracks(list, 'playlist', true, true, pl.id);
     });
   }
 
@@ -7267,7 +7300,7 @@ window.HomeCache = HomeCache;
       const pl = getPlaylistById(state.currentPlaylistId);
       if (!pl || !pl.tracks?.length) return;
       const list = sortTracksFor('playlist', pl.tracks, pl.id);
-      playCollectionTracks(list, 'playlist');
+      playCollectionTracks(list, 'playlist', false, true, pl.id);
     });
   }
 
@@ -7323,9 +7356,9 @@ window.HomeCache = HomeCache;
   function getTitleOnlyKey(title) {
     let t = String(title || '').toLowerCase();
     t = t.replace(/\s*\([^)]*official[^)]*\)/gi, '')
-         .replace(/\s*\[[^\]]*\]/gi, '')
+         .replace(/\s*\[[^\]]*(?:official|video|audio|remaster(?:ed)?|lyrics?|visualizer)[^\]]*\]/gi, '')
          .replace(/\s*\([^)]*(video|audio|remaster(ed)?|lyrics?|visualizer)[^)]*\)/gi, '');
-    t = t.replace(/\s*(feat\.?|ft\.?)\s+[^(\[-]+/gi, '')
+    t = t.replace(/\b(?:feat\.?|ft\.?)\s+[^(\[-]+/gi, '')
          .replace(/\s*\((feat\.?|ft\.?)[^)]*\)/gi, '');
     t = t.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
     return t;
@@ -7334,7 +7367,7 @@ window.HomeCache = HomeCache;
   function getTrackNormalizedKey(artist, title) {
     let a = String(artist || '').toLowerCase().replace(/ё/g, 'е');
     a = a.replace(/\s*-\s*topic|vevo|records|official/gi, '');
-    const parts = a.split(/[,;&\/]|\s+(?:feat\.?|ft\.?|with|x|×)\s+/i);
+    const parts = a.split(/\s+(?:feat\.?|ft\.?)\s+/i);
     a = parts[0] || '';
     a = a.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
     const cleanTitle = String(title || '').replace(/ё/gi, 'е');
@@ -7343,53 +7376,30 @@ window.HomeCache = HomeCache;
   }
 
   function getCoreTitleRoot(title) {
-    let t = String(title || '').toLowerCase().replace(/ё/gi, 'е');
-    t = t.replace(/\s*(feat\.?|ft\.?)\s+[^(\[-]+/gi, ' ');
-    t = t.replace(/\([^)]*\)/g, ' ').replace(/\[[^\]]*\]/g, ' ');
-    t = t.replace(/\b(slowed|reverb|sped\s+up|speed\s+up|nightcore|remix|edit|version|prod|feat|ft|official|audio|video|lyrics)\b/gi, ' ');
-    t = t.replace(/[^\p{L}\p{N}\s]/gu, ' ');
-    return t.replace(/\s+/g, ' ').trim();
+    // Remove release markers without losing meaningful subtitles or shared words.
+    if (/\b(live|acoustic|unplugged)\b/i.test(title)) return getTitleOnlyKey(title);
+    return getTitleOnlyKey(String(title || '')
+      .replace(/\([^)]*\b(?:slowed|reverb|spe(?:d|ed)\s+up|nightcore|remix|edit|version)\b[^)]*\)/gi, '')
+      .replace(/\s+[-–—]\s+[^-–—]*\b(?:remaster(?:ed)?|remix|edit|version|official|audio|video|lyrics)\b.*$/i, '')
+      .replace(/\s+(?:remaster(?:ed)?|remix|edit|version|slowed|nightcore)$/i, ''));
   }
 
   function getNormalizedPrimaryArtist(artist) {
-    let a = String(artist || '').toLowerCase().replace(/ё/gi, 'е');
-    a = a.replace(/-\s*topic\b/gi, '')
-         .replace(/\b(vevo|official|records|topic)\b/gi, '');
-    const parts = a.split(/[,;&\/]|\s+(?:feat\.?|ft\.?|with|x|×)\s+/i);
-    a = (parts.find(p => p.trim().length > 0) || '').trim();
-    return a.replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const clean = String(artist || '').toLowerCase().replace(/ё/g, 'е')
+      .replace(/\s*-\s*topic|vevo|records|official/gi, '');
+    return clean.split(/\s+(?:feat\.?|ft\.?)\s+/i)[0]
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function getVariantKey(track) {
+    const artist = getNormalizedPrimaryArtist(track?.artist);
+    const root = getCoreTitleRoot(track?.title);
+    return artist && root ? artist + '::' + root : '';
   }
 
   function isDuplicateOrVariantTrack(a, b) {
-    if (!a || !b) return false;
-    const artA = getNormalizedPrimaryArtist(a.artist);
-    const artB = getNormalizedPrimaryArtist(b.artist);
-    if (!artA || !artB || artA !== artB) return false;
-
-    const rA = getCoreTitleRoot(a.title);
-    const rB = getCoreTitleRoot(b.title);
-    if (!rA || !rB) return false;
-    if (rA === rB) return true;
-
-    const minLen = Math.min(rA.length, rB.length);
-    if (minLen >= 6 && (rA.includes(rB) || rB.includes(rA))) return true;
-
-    const tokensA = rA.split(' ').filter(Boolean);
-    const tokensB = rB.split(' ').filter(Boolean);
-    if (!tokensA.length || !tokensB.length) return false;
-
-    const setA = new Set(tokensA);
-    const setB = new Set(tokensB);
-    let common = 0;
-    for (const tok of setA) {
-      if (setB.has(tok)) common++;
-    }
-    const maxTokens = Math.max(setA.size, setB.size);
-    if (maxTokens > 0 && (common / maxTokens) >= 0.65) return true;
-    const dice = (2 * common) / (setA.size + setB.size);
-    if (dice >= 0.65) return true;
-
-    return false;
+    const key = getVariantKey(a);
+    return !!key && key === getVariantKey(b);
   }
 
   var WAVE_SKIPS_KEY = 'swayin_wave_skips';
@@ -7398,6 +7408,7 @@ window.HomeCache = HomeCache;
 
   function normalizeArtistName(name) {
     return String(name || '')
+      .replace(/(?:\s*-\s*topic|vevo)$/i, '')
       .replace(/\b(official|vevo|records|topic)\b/gi, '')
       .replace(/[^\p{L}\p{M}\p{N}_\s&-]/gu, ' ')
       .replace(/\s+/g, ' ')
@@ -7412,7 +7423,9 @@ window.HomeCache = HomeCache;
       if (!raw) {
         raw = localStorage.getItem('swayin_wave_skips') || localStorage.getItem('undefined');
       }
-      return Array.isArray(JSON.parse(raw)) ? JSON.parse(raw) : [];
+      const skips = JSON.parse(raw);
+      const since = Date.now() - 30 * 86400000;
+      return Array.isArray(skips) ? skips.filter(item => item && (!item.t || item.t >= since)) : [];
     } catch (e) {
       return [];
     }
@@ -7424,6 +7437,8 @@ window.HomeCache = HomeCache;
     const artist = (track.artist || '').trim();
     if (!key && !artist) return;
     const skips = getWaveSkips();
+    const previous = skips.findIndex(s => s.key === key);
+    if (previous >= 0) skips.splice(previous, 1);
     skips.push({ key, artist, t: Date.now() });
     if (skips.length > 200) {
       skips.splice(0, skips.length - 200);
@@ -7629,28 +7644,19 @@ window.HomeCache = HomeCache;
       if (track?.id) ids.push(String(track.id));
       if (track?.artist && track.title) keys.push(getTrackNormalizedKey(track.artist, track.title));
     }
-    const artistCounts = {};
-    const artistDisplay = {};
-
-    for (const s of skips) {
-      if (s && s.key) {
-        keys.push(s.key);
-      }
-      if (s && s.artist) {
-        const a = s.artist.trim();
-        const normA = normalizeArtistName(a);
-        if (normA) {
-          artistCounts[normA] = (artistCounts[normA] || 0) + 1;
-          if (!artistDisplay[normA]) {
-            artistDisplay[normA] = a;
-          }
-        }
-      }
+    const artistSkips = new Map();
+    for (const skip of skips) {
+      if (skip?.key) keys.push(skip.key);
+      const artist = normalizeArtistName(skip?.artist);
+      if (!artist || !skip.key) continue;
+      if (!artistSkips.has(artist)) artistSkips.set(artist, new Set());
+      artistSkips.get(artist).add(skip.key);
     }
-
-    const artists = Object.entries(artistCounts)
-      .filter(([_, count]) => count >= 3)
-      .map(([normA]) => artistDisplay[normA]);
+    const artists = [...artistSkips].filter(([,songs]) => songs.size >= 3).map(([name]) => name);
+    for (const hidden of safeArray('swayin_picked_dislikes')) {
+      if (hidden?.id) ids.push(hidden.id);
+      if (hidden?.key) keys.push(hidden.key);
+    }
 
     const feedback = typeof getMixFeedback === 'function' ? getMixFeedback() : null;
     if (feedback) {
@@ -7729,6 +7735,7 @@ window.HomeCache = HomeCache;
     }
 
     const dislikedTrackKeySet = new Set();
+    for (const id of avoid.ids || []) dislikedTrackKeySet.add(String(id).toLowerCase());
     if (avoid && Array.isArray(avoid.keys)) {
       avoid.keys.forEach(k => {
         if (k) dislikedTrackKeySet.add(String(k).trim().toLowerCase());
@@ -7848,7 +7855,8 @@ window.HomeCache = HomeCache;
       if (!entry.seenHistCanIds.has(effectiveCanId)) {
         entry.seenHistCanIds.add(effectiveCanId);
         const recency = canIdRecency.get(effectiveCanId) || 0;
-        const repeatBonus = canIdRepeatBonus.get(effectiveCanId) || 0;
+        const plays = getTrackPlayStats(track)?.plays || 1;
+        const repeatBonus = Math.max(canIdRepeatBonus.get(effectiveCanId) || 0, Math.min(2, 0.5 * Math.log2(Math.max(1, plays))));
         entry.weight += (recency + repeatBonus);
       }
     });
@@ -7925,12 +7933,6 @@ window.HomeCache = HomeCache;
       });
     }
 
-    Object.keys(artistWeights).forEach(normArtist => {
-      const skipCount = skipCounts[normArtist] || 0;
-      if (skipCount > 0) {
-        artistWeights[normArtist] *= Math.pow(0.6, skipCount);
-      }
-    });
 
     const sortedArtists = Object.entries(artistWeights)
       .sort((a, b) => b[1] - a[1])
@@ -7989,7 +7991,7 @@ window.HomeCache = HomeCache;
 
     const artists = [];
     for (const [norm, entry] of artistMap.entries()) {
-      entry.tracks.sort(() => Math.random() - 0.5);
+      entry.tracks.sort((a,b) => (b.weight || 0) - (a.weight || 0));
       const topTracks = entry.tracks.slice(0, 2);
       const summedWeight = topTracks.reduce((sum, t) => sum + (t.weight || 0), 0);
       artists.push({
@@ -8002,39 +8004,39 @@ window.HomeCache = HomeCache;
 
     artists.sort((a, b) => b.weight - a.weight);
     const topArtists = artists.slice(0, 28);
-    topArtists.sort((a, b) => (b.weight * (0.65 + Math.random() * 0.7)) - (a.weight * (0.65 + Math.random() * 0.7)));
-    if (topArtists.length < 1) return [];
-
-    const bucketCount = topArtists.length >= 4 ? Math.min(5, Math.floor(topArtists.length / 2)) : topArtists.length;
-    const buckets = [];
-    for (let i = 0; i < bucketCount; i++) {
-      buckets.push({
-        title: `Daily Mix ${i + 1}`,
-        artists: [],
-        seeds: []
+    const remaining = new Set(topArtists);
+    const bucketCount = Math.min(5, Math.ceil(topArtists.length / 2));
+    // Co-occurrence in smaller user playlists is stronger evidence of affinity.
+    const lists = (state.playlists || []).map(pl =>
+      new Set((pl.tracks || []).map(t => normalizeArtistName(t?.artist)).filter(Boolean))
+    ).filter(list => list.size > 1);
+    const validBuckets = [];
+    while (remaining.size) {
+      const group = [];
+      const size = Math.ceil(remaining.size / (bucketCount - validBuckets.length));
+      while (group.length < size) {
+        let best, highest = -1;
+        for (const artist of remaining) {
+          let score = 0;
+          for (const list of lists) {
+            if (list.has(artist.norm)) {
+              score += group.filter(member => list.has(member.norm)).length / list.size;
+            }
+          }
+          // Weight order breaks ties, including libraries without playlists.
+          if (score > highest) { best = artist; highest = score; }
+        }
+        remaining.delete(best);
+        group.push(best);
+      }
+      const index = validBuckets.length + 1;
+      validBuckets.push({
+        id: 'daily-mix-' + index,
+        title: 'Daily Mix ' + index,
+        artists: group.map(artist => artist.name),
+        seeds: [...group.map(a => a.tracks[0]), ...group.map(a => a.tracks[1]).filter(Boolean)].slice(0, 6)
       });
     }
-
-    topArtists.forEach((art, rank) => {
-      const b = buckets[rank % bucketCount];
-      b.artists.push(art.name);
-      b.seeds.push(...art.tracks);
-    });
-
-    buckets.forEach(b => {
-      if (b.seeds.length > 6) b.seeds = b.seeds.slice(0, 6);
-    });
-
-    let validBuckets = buckets.filter(b => b.artists.length >= 1);
-    if (validBuckets.length === 0 && buckets.length > 0) {
-      validBuckets = [buckets[0]];
-    }
-
-    validBuckets.forEach((b, i) => {
-      b.id = `daily-mix-${i + 1}`;
-      b.title = `Daily Mix ${i + 1}`;
-    });
-
     return validBuckets;
   }
 
@@ -8128,7 +8130,7 @@ window.HomeCache = HomeCache;
 
   function setPickedWave(tracks) {
     state.pickedWaveSource = Array.isArray(tracks) ? tracks : [];
-    myWaveCurrentTracks = filterPickedTracks(state.pickedWaveSource);
+    myWaveCurrentTracks = state.pickedWaveSource.filter(recommendationFilter());
     state.vibeTracks = myWaveCurrentTracks;
   }
 
@@ -8149,10 +8151,12 @@ window.HomeCache = HomeCache;
     const valid = data => data?.day === today && Array.isArray(data.mixes) && data.mixes.length;
     const data = valid(hc) ? hc : safeJson(MIX_KEY, null);
     if (!valid(data)) return null;
-    // Generation cleans the shared cache. Only filter personal exclusions on display copies.
+    // Resolve overlap against the current Supermix after either response arrives.
+    // Preserve the source for undo and a later refresh with different exclusions.
     if (forGeneration) return data;
+    const include = recommendationFilter(myWaveCurrentTracks);
     return {...data, mixes: data.mixes.map(mix => Array.isArray(mix?.tracks)
-      ? {...mix, tracks: filterPickedTracks(mix.tracks)} : mix)};
+      ? {...mix, tracks: filterPickedTracks(mix.tracks).filter(include)} : mix)};
   }
 
   async function generateDailyMixes(force = false) {
@@ -8165,42 +8169,10 @@ window.HomeCache = HomeCache;
     let cached = readTodayCachedMixes(today, { forGeneration: true });
 
     if (!force && cached && cached.day === today && Array.isArray(cached.mixes) && cached.mixes.length > 0) {
-      const seenDayKeys = new Set();
-      const seenDayIds = new Set();
-      if (Array.isArray(myWaveCurrentTracks)) {
-        myWaveCurrentTracks.forEach(t => {
-          if (!t) return;
-          const k = (t.artist && t.title && typeof getTrackNormalizedKey === 'function')
-            ? getTrackNormalizedKey(t.artist, t.title)
-            : '';
-          if (k) seenDayKeys.add(k);
-          const cid = (typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(t) : '') || (t.id ? String(t.id).trim() : '');
-          if (cid) seenDayIds.add(cid);
-        });
-      }
-      cached.mixes.forEach(m => {
-        if (Array.isArray(m.tracks)) {
-          const seenInMix = [];
-          m.tracks = m.tracks.filter(tr => {
-            if (isTrackBlocked(tr) || isArtistBlocked(tr.artist) || isTrackFailedOrUnavailable(tr) || !getTrackThumbUrl(tr)) return false;
-            const k = (tr && tr.artist && tr.title && typeof getTrackNormalizedKey === 'function')
-              ? getTrackNormalizedKey(tr.artist, tr.title)
-              : '';
-            const cid = (tr && typeof getTrackCanonicalId === 'function' ? getTrackCanonicalId(tr) : '') || (tr && tr.id ? String(tr.id).trim() : '');
-            if (cid && seenDayIds.has(cid)) return false;
-            if (k && seenDayKeys.has(k)) return false;
-            if (seenInMix.some(existing => isDuplicateOrVariantTrack(tr, existing))) return false;
-            if (cid) seenDayIds.add(cid);
-            if (k) seenDayKeys.add(k);
-            seenInMix.push(tr);
-            return true;
-          });
-        }
-      });
-      cached.mixes = cached.mixes.filter(m => m && Array.isArray(m.tracks) && m.tracks.length >= 4);
-      if (cached.mixes.length > 0) {
+      const visible = readTodayCachedMixes(today);
+      if (visible?.mixes.some(m => m?.tracks?.length)) {
         if (typeof renderMadeForYou === 'function') renderMadeForYou();
-        return cached;
+        return visible;
       }
     }
 
@@ -8218,7 +8190,7 @@ window.HomeCache = HomeCache;
 
     // Keep each previous mix until its replacement has enough playable tracks.
     const generatedMixes = force && cached ? cached.mixes.slice(0, buckets.length) : [];
-    let refreshed = false;
+    let refreshed = 0;
     const usedDayTrackKeys = new Set();
     const usedDayTrackIds = new Set();
 
@@ -8249,10 +8221,11 @@ window.HomeCache = HomeCache;
           ...usedDayTrackIds
         ]));
         const payload = {
-          history: (state.history || []).slice(0, 30),
-          favorites: (state.favorites || []).slice(0, 25),
+          history: (state.history || []).slice(0, 30).filter(recommendationFilter()),
+          favorites: (state.favorites || []).slice(0, 25).filter(recommendationFilter()),
           platform: 'youtube',
-          limit: 20,
+          scope: 'daily:' + i,
+          limit: 16,
           clientProfile: profile,
           seeds: bucket.seeds,
           refresh: force,
@@ -8296,7 +8269,7 @@ window.HomeCache = HomeCache;
                 artists: bucket.artists,
                 tracks: uniqueMixTracks
               };
-              refreshed = true;
+              refreshed++;
               localStorage.setItem(MIX_KEY, JSON.stringify({
                 day: today,
                 mixes: generatedMixes
@@ -8317,7 +8290,7 @@ window.HomeCache = HomeCache;
       delete state._plannedMixCount;
       if (typeof endBusy === 'function') endBusy('vibe');
       if (refreshed) {
-        state._mixesLastFailedAt = 0;
+        state._mixesLastFailedAt = refreshed < buckets.length ? Date.now() : 0;
         localStorage.setItem(MIX_KEY, JSON.stringify({
           day: today,
           mixes: generatedMixes
@@ -8370,7 +8343,9 @@ window.HomeCache = HomeCache;
 
     const hasPlaceholders = Boolean(state.mixesBusy && (state._plannedMixCount || 0) > 0);
     if (!hasWave && mixes.length === 0 && !hasPlaceholders) {
-      sec.hidden = true;
+      sec.hidden = !state._mixesLastFailedAt;
+      const status = document.getElementById('mix-refresh-status');
+      if (status && !sec.hidden) status.textContent = t('Some mixes could not be refreshed. Try again.');
       row._lastHomeSig = '';
       row.innerHTML = '';
       return;
@@ -8478,7 +8453,7 @@ window.HomeCache = HomeCache;
 
     sec.hidden = false;
     const waveSig = hasWave ? myWaveCurrentTracks.map(t => t?.id || '').join(',') : '';
-    const sig = hasWave + '|' + waveSig + '|' + mixes.map(m => m.id + ':' + m.tracks.length).join(',') + '|' + Boolean(state.mixesBusy) + '|' + (state._plannedMixCount || 0);
+    const sig = [hasWave, state.isHotPicks, waveSig, ...mixes.map(m => m.id + ':' + m.tracks.map(t=>t.id).join(',')), Boolean(state.mixesBusy), state._plannedMixCount || 0].join('|');
     if (!commitRefresh && row._lastHomeSig === sig && row.children.length > 0) return;
     const target = commitRefresh ? document.createDocumentFragment() : row;
     if (!commitRefresh) row.innerHTML = '';
@@ -8519,16 +8494,17 @@ window.HomeCache = HomeCache;
 
     if (hasWave) {
       const tracks = myWaveCurrentTracks;
+      const title = state.isHotPicks ? t('Popular now') : 'Supermix';
       const myWaveCard = spCard({
         cover: coverCandidatesFromTracks(tracks),
-        title: 'Supermix',
-        sub: 'Based on your taste',
+        title,
+        sub: state.isHotPicks ? t('Global chart') : t('Based on your taste'),
         onOpen: () => {
           if (!tracks.length) return;
           openAlbum({
             id: 'supermix',
-            title: 'Supermix',
-            type: 'Supermix',
+            title,
+            type: title,
             isSupermix: true,
             trackCount: tracks.length,
             tracks: [...tracks],
@@ -8536,8 +8512,8 @@ window.HomeCache = HomeCache;
           });
         }
       });
-      decorateSupermixCard(myWaveCard, tracks);
-      addMixPlayButton(myWaveCard, 'supermix', 'Supermix', () => playWaveTracks(tracks, true));
+      if (!state.isHotPicks) decorateSupermixCard(myWaveCard, tracks);
+      addMixPlayButton(myWaveCard, 'supermix', title, () => playWaveTracks(tracks, true));
       target.appendChild(myWaveCard);
     }
 
@@ -8656,8 +8632,15 @@ window.HomeCache = HomeCache;
       btnRegenMixes.disabled = true;
       state._mixesLastFailedAt = 0;
       try {
-        await Promise.allSettled([fetchPersonalVibe(true), generateDailyMixes(true)]);
+        const status = document.getElementById('mix-refresh-status');
+        if (status) status.textContent = t('Finding tracks…');
+        const [wave, daily] = await Promise.allSettled([fetchPersonalVibe(true), generateDailyMixes(true)]);
         await renderMadeForYou(true);
+        if (status) {
+          const failed = wave.status === 'rejected' || wave.value === false ||
+            daily.status === 'rejected' || state._mixesLastFailedAt;
+          status.textContent = failed ? t('Some mixes could not be refreshed. Try again.') : '';
+        }
       } finally {
         btnRegenMixes.disabled = false;
       }
@@ -8678,7 +8661,8 @@ window.HomeCache = HomeCache;
           'swayin_my_wave_cache',
           'swayin_wave_skips',
           'swayin_failed_tracks',
-          'swayin_mix_feedback'
+          'swayin_mix_feedback',
+          'swayin_picked_dislikes'
         ];
         recKeys.forEach(k => {
           try { localStorage.removeItem(k); } catch (_) {}
@@ -8693,18 +8677,14 @@ window.HomeCache = HomeCache;
         }
 
         setPickedWave([]);
-        if (state.isRadioQueue || state.myWaveActive) {
-          state.queue = state.currentTrack ? [state.currentTrack] : [];
-          state.queueIndex = state.currentTrack ? 0 : -1;
-          state.isRadioQueue = false;
-          state.myWaveActive = false;
-          updateQueueBadge();
-        }
+        favoritesRecsCached = null;
+        playlistRecsCache.clear();
+        if (typeof updatePickedDislikeButton === 'function') updatePickedDislikeButton();
 
         await fetchPersonalVibe(true);
         await generateDailyMixes(true);
         btnResetRecommendations.disabled = false;
-        showToast('Recommendations reset', 'success');
+        showToast(t('Recommendations reset'), 'success');
       } catch (err) {
         console.error('Failed to reset recommendations:', err);
       } finally {
@@ -9374,7 +9354,7 @@ window.HomeCache = HomeCache;
             const favCount = favoriteGroups(state.favorites || []).size;
             r.querySelector('.sb-favorites-play').hidden = !favCount;
             const subSpan = r.querySelector('.sb-lib-sub span');
-            if (subSpan) subSpan.textContent = `${favCount} ${favCount === 1 ? 'song' : 'songs'}`;
+            if (subSpan) subSpan.textContent = `${formatSongCount(favCount)}`;
           } else if (r.dataset.viewTarget === 'local') {
             const localCnt = (state.localTracks && state.localTracks.length) || 0;
             const sub = r.querySelector('.sb-lib-sub');
@@ -9385,11 +9365,13 @@ window.HomeCache = HomeCache;
           const pl = (state.playlists || []).find(p => p.id === r.dataset.playlistId);
           if (pl) {
             const cnt = (pl.tracks || []).length;
+            const play = r.querySelector('.sb-playlist-play');
+            if (play) play.hidden = !cnt;
             r.title = `${pl.name || 'Untitled'} (${cnt})`;
             const sub = r.querySelector('.sb-lib-sub');
             if (sub) {
               const isPinned = isPlaylistPinned(pl.id);
-              sub.innerHTML = `${isPinned ? pinSvg : ''}${cnt} ${cnt === 1 ? 'track' : 'tracks'}`;
+              sub.innerHTML = `${isPinned ? pinSvg : ''}${formatSongCount(cnt, 'track')}`;
             }
           }
         } else if (r.dataset.canonicalId) {
@@ -9454,7 +9436,7 @@ window.HomeCache = HomeCache;
         </div>
         <div class="sb-lib-info">
           <span class="sb-lib-title" data-i18n data-i18n-en="Favorites">${escapeHtml(t('Favorites'))}</span>
-          <span class="sb-lib-sub">${pinSvg}<span>${favCount} ${favCount === 1 ? 'song' : 'songs'}</span></span>
+          <span class="sb-lib-sub">${pinSvg}<span>${formatSongCount(favCount)}</span></span>
         </div>
       `;
       const playButton = createCoverPlayButton(likedRow.title);
@@ -9545,13 +9527,25 @@ window.HomeCache = HomeCache;
         if (folderId) row.dataset.folderId = folderId;
         const coverBox = document.createElement('div');
         coverBox.className = 'sb-lib-cover';
-        renderPlaylistCover(coverBox, pl, 60);
+        const art = document.createElement('div');
+        renderPlaylistCover(art, pl, 60);
+        const play = createCoverPlayButton(pl.name || t('Playlist'));
+        play.classList.add('sb-playlist-play');
+        play.hidden = !pl.tracks?.length;
+        play.setAttribute('aria-label', `${t('Play')} — ${pl.name || t('Playlist')}`);
+        play.addEventListener('click', event => {
+          event.stopPropagation();
+          const current = getPlaylistById(pl.id);
+          if (!current?.tracks?.length) return;
+          playCollectionTracks(sortTracksFor('playlist', current.tracks, current.id), 'playlist', false, true, current.id);
+        });
+        coverBox.append(art, play);
         const info = document.createElement('div');
         info.className = 'sb-lib-info';
         const cnt = (pl.tracks || []).length;
         info.innerHTML = `
           <span class="sb-lib-title">${escapeHtml(pl.name || 'Untitled')}</span>
-          <span class="sb-lib-sub">${isPinned ? pinSvg : ''}${cnt} ${cnt === 1 ? 'track' : 'tracks'}</span>
+          <span class="sb-lib-sub">${isPinned ? pinSvg : ''}${formatSongCount(cnt, 'track')}</span>
         `;
         row.append(coverBox, info);
         row.addEventListener('click', () => openPlaylistDetail(pl.id));
@@ -9840,7 +9834,7 @@ window.HomeCache = HomeCache;
     likedCard.innerHTML = `
       <div class="sp-card-cover favorites-heart-cover"></div>
       <div class="sp-card-title sp-fade" data-i18n data-i18n-en="Favorites">${escapeHtml(t('Favorites'))}</div>
-      <div class="sp-card-sub sp-fade">${pinBadgeSvg}${favCount} ${favCount === 1 ? 'song' : 'songs'}</div>
+      <div class="sp-card-sub sp-fade">${pinBadgeSvg}${formatSongCount(favCount)}</div>
     `;
     likedCard.addEventListener('click', () => switchView('favorites'));
     frag.appendChild(likedCard);
@@ -9918,7 +9912,7 @@ window.HomeCache = HomeCache;
 
       const subDiv = document.createElement('div');
       subDiv.className = 'sp-card-sub sp-fade';
-      subDiv.innerHTML = `${isPinned ? pinBadgeSvg : ''}${cnt} ${cnt === 1 ? 'track' : 'tracks'}`;
+      subDiv.innerHTML = `${isPinned ? pinBadgeSvg : ''}${formatSongCount(cnt, 'track')}`;
 
       plCard.append(coverDiv, titleDiv, subDiv);
       plCard.addEventListener('click', () => openPlaylistDetail(pl.id));

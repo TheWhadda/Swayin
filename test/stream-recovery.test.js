@@ -88,6 +88,64 @@ function handoffPlayer(fetch) {
 }
 
 const readyStream = { success: true, streamUrl: 'http://127.0.0.1:38472/new' };
+
+test('a late shuffle refill cannot advance a newly selected playlist',async()=>{
+  const {ctx,state,old}=handoffPlayer();
+  const starts=[];
+  Object.assign(state,{isRadioQueue:true,myWaveActive:true,tunedVibe:{mode:'discover'},queue:[old],
+    queueIndex:0,isShuffle:true,_shufflePlayedIndices:new Set(),_shufflePlayedIds:new Set()});
+  Object.assign(ctx,{ensureSmartShuffleState(){},shuffleProvider:null,advanceSmartShuffleOrder:()=>1,
+    startNextQueueTrack:i=>starts.push(i),ensureInfiniteWaveQueue:async()=>{
+      await Promise.resolve();
+      Object.assign(state,{queue:[{id:'p1'},{id:'p2'}],isRadioQueue:false,myWaveActive:false});
+    }});
+  await ctx.playNext();
+  assert.deepEqual(starts,[]);
+});
+
+test('exhausted discoveries request one refill and never wrap to a heard track', async () => {
+  const {ctx,state,old} = handoffPlayer();
+  let attempts = 0;
+  const started = [];
+  Object.assign(state, {isRadioQueue:true, myWaveActive:true, tunedVibe:{mode:'discover'},
+    queue:[{id:'heard'},old], queueIndex:1});
+  ctx.ensureInfiniteWaveQueue = ctx.extendMyWaveQueue = async () => { attempts++; return false; };
+  ctx.startNextQueueTrack = index => started.push(index);
+  await ctx.playNext();
+  assert.deepEqual(started, []);
+  assert.equal(attempts, 1);
+});
+
+test('a failed collection launch does not abandon the wave or its navigation history',async()=>{
+  const {ctx,state}=handoffPlayer();
+  const ui=fs.readFileSync('src/renderer/modules/ui.js','utf8');
+  vm.runInNewContext(ui.slice(ui.indexOf('function playCollectionTracks('),ui.indexOf('window.playCollectionTracks =')),ctx);
+  Object.assign(state,{isRadioQueue:true,myWaveActive:true,queueHistory:[1,0]});
+  ctx.playTrack=async()=>false;
+  await ctx.playCollectionTracks([{id:'fav'}],'favorites');
+  assert.ok(state.isRadioQueue && state.myWaveActive);
+  assert.deepEqual(state.queueHistory,[1,0]);
+});
+
+test('a failed shuffled discovery cannot fall back to an already played position or ID',()=>{
+  const {ctx,state,old}=handoffPlayer();
+  Object.assign(state,{queue:[{id:'fresh'},old,{id:'failed'},{id:'seen'},{id:'seen2'}],
+    queueIndex:1,isShuffle:true,tunedVibe:{},_shufflePlayedIndices:new Set([3]),_shufflePlayedIds:new Set(['seen2'])});
+  assert.equal(ctx.getNextFallbackIndex(state.queue[2],2,false),0);
+});
+
+test('explicit collection replaces a different queue even with a saved autoplay entry', () => {
+  const {ctx,state} = handoffPlayer(async()=>Response.json({success:false}));
+  const ui = fs.readFileSync('src/renderer/modules/ui.js','utf8');
+  vm.runInNewContext(ui.slice(ui.indexOf('function playCollectionTracks('),ui.indexOf('window.playCollectionTracks =')),ctx);
+  const tracks = [{id:'fav', _isAutoplay:true}, {id:'other',_userQueued:true}];
+  ctx.playTrack = (track, list, index, context) =>
+    ctx.commitTrackSelection(track, list, index, context, {outgoingAudio:ctx.el.nativeAudio,fetchController:new AbortController()});
+  ctx.playCollectionTracks(tracks, 'favorites');
+  assert.deepEqual(Array.from(state.queue,t=>t.id),['fav','other']);
+  assert.equal(state.queue[1]._userQueued,undefined);
+  assert.equal(tracks[0]._isAutoplay,true);
+});
 const newTrack = { id: 'new', title: 'New', thumbnail: 'fixture', platform: 'youtube' };
 const flush = () => new Promise(setImmediate);
 

@@ -202,14 +202,27 @@ attachSwayinStorageDaemon();
   try { localStorage.removeItem('swayin_stats'); } catch (e) {}
 
 
+function readWaveCache() {
+  const cached = window.HomeCache?.get('home_vibe') || safeJson('swayin_my_wave_cache', null);
+  // Old entries had no provenance. Regenerate instead of presenting a chart as personalized.
+  return typeof cached?.isHotPicks === 'boolean' && Array.isArray(cached.tracks) ? cached : null;
+}
+
+function saveWaveCache() {
+  const data = { ts: Date.now(), tracks: state.vibeTracks, isHotPicks: !!state.isHotPicks, hotPicksTitle: state.hotPicksTitle };
+  try { localStorage.setItem('swayin_my_wave_cache', JSON.stringify(data)); } catch (_) {}
+  window.HomeCache?.set('home_vibe', data);
+}
+
 (async () => {
   try {
     if (window.HomeCache && typeof window.HomeCache.init === 'function') {
       await window.HomeCache.init();
-      const cachedVibe = window.HomeCache.get('home_vibe') || safeJson('swayin_my_wave_cache', []);
-      if (cachedVibe && cachedVibe.length > 0) {
-        state.vibeTracks = cachedVibe;
-        myWaveCurrentTracks = cachedVibe;
+      const cachedVibe = readWaveCache();
+      if (cachedVibe?.tracks.length) {
+        state.isHotPicks = cachedVibe.isHotPicks;
+        state.hotPicksTitle = cachedVibe.hotPicksTitle;
+        state.vibeTracks = myWaveCurrentTracks = cachedVibe.tracks;
       }
       const cachedMixes = window.HomeCache.get('daily_mixes', 24 * 3600 * 1000) || safeJson('swayin_daily_mixes', null);
       if (cachedMixes && Array.isArray(cachedMixes.mixes) && cachedMixes.mixes.length > 0) {

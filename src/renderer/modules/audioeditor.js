@@ -151,7 +151,11 @@
 
     const effSpeed = getEffectiveSpeed(s);
     const slSpeed = el.sliderSpeed || document.getElementById('slider-speed');
-    if (slSpeed) { slSpeed.value = effSpeed; updateWrap(slSpeed); }
+    if (slSpeed) {
+      slSpeed.value = effSpeed;
+      slSpeed.setAttribute('aria-valuetext', effSpeed + '×');
+      updateWrap(slSpeed);
+    }
     const vlSpeed = el.valSpeed || document.getElementById('val-speed');
     if (vlSpeed) vlSpeed.textContent = 'x' + Number(effSpeed).toFixed(2);
 
@@ -167,7 +171,11 @@
 
     const slPitch = document.getElementById('slider-pitch');
     const pVal = Number(s.pitch) || 0;
-    if (slPitch) { slPitch.value = pVal; updateWrap(slPitch); }
+    if (slPitch) {
+      slPitch.value = pVal;
+      slPitch.setAttribute('aria-valuetext', pVal.toFixed(1) + ' ' + t('semitones'));
+      updateWrap(slPitch);
+    }
     const vlPitch = document.getElementById('val-pitch');
     if (vlPitch) vlPitch.textContent = (pVal > 0 ? '+' : '') + pVal.toFixed(1) + ' st';
 
@@ -179,7 +187,11 @@
     if (el.sliderDistortion) { el.sliderDistortion.value = s.distortion; updateWrap(el.sliderDistortion); }
     if (el.valDistortion) el.valDistortion.textContent = `${s.distortion}%`;
 
-    if (el.sliderGain) { el.sliderGain.value = Math.round(s.volume * 100); updateWrap(el.sliderGain); }
+    if (el.sliderGain) {
+      el.sliderGain.value = Math.round(s.volume * 100);
+      el.sliderGain.setAttribute('aria-valuetext', el.sliderGain.value + '%');
+      updateWrap(el.sliderGain);
+    }
     if (el.valGain) el.valGain.textContent = `${Math.round(s.volume * 100)}%`;
 
     if (el.sliderEcho) { el.sliderEcho.value = s.echo; updateWrap(el.sliderEcho); }
@@ -791,6 +803,7 @@
       initAudioContext();
       const val = parseInt(e.target.value, 10);
       state.audioSettings.volume = val / 100;
+      e.target.setAttribute('aria-valuetext', val + '%');
       if (el.valGain) el.valGain.textContent = `${val}%`;
       state.activePresetId = null;
       applyAudioSettings();
