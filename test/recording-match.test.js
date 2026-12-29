@@ -160,6 +160,32 @@ for (const [exactLookupFails, description] of [
   }
 });
 
+test('foreground starts the same recording fallback promptly and keeps time for a saved match', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const id = 'abcdefghijk', savedId = 'lmnopqrstuv';
+  const attempts = [];
+  const ctx = {...fixture(),sourceCycleState:new Map(),require,ACTIVE_PORT:38472,normalizeSoundCloudUrl:x=>x,
+    streamUrlCache:new Map(),streamInfoInflight:new Map(),scStreamMetaByUrl:new Map(),boundMap(){},
+    findDownloadedFile:async()=>null,saveTrackSource(){},hasYtLoginCookies:()=>true,
+    getSavedTrackSource:()=>({platform:'youtube',resolvedId:savedId}),
+    getVr:async vid=>vid===savedId?'https://example.org/studio':new Promise(()=>{}),
+    executeYtDlp:async args=>{ attempts.push(new URL(args.at(-1)).searchParams.get('v')); return ''; },
+    clearTimeout,setTimeout};
+  vm.runInNewContext(section('function isStrictYtVideoId(', 'function isStreamCacheExpired(') +
+    section('async function handleStreamInfo(', 'function upgradeArtworkUrl'),ctx);
+  let result;
+  const res = Object.assign(new EventEmitter(),{writeHead(){},end(s){this.writableEnded=true;this.emit('finish');result=JSON.parse(s);}});
+  const request = ctx.handleStreamInfo({url:'/api/stream-info?platform=youtube&foreground=1'},res,'',id,'youtube','Song','Artist',180);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(300);
+  await new Promise(setImmediate);
+  assert.deepEqual(attempts,[id]);
+  t.mock.timers.tick(1700);
+  await new Promise(setImmediate);
+  assert.equal(result?.resolvedId,savedId);
+  await request;
+});
+
 test('a foreground playback request does not wait behind a stalled prefetch', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const id = 'abcdefghijk';
@@ -186,7 +212,7 @@ test('a foreground playback request does not wait behind a stalled prefetch', as
     res, '', id, 'youtube', 'Song', 'Artist');
   try {
     await new Promise(setImmediate);
-    t.mock.timers.tick(1000);
+    t.mock.timers.tick(300);
     await new Promise(setImmediate);
     assert.equal(result?.rawStreamUrl, streamUrl);
   } finally {

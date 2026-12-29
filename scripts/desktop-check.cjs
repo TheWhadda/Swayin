@@ -322,18 +322,19 @@ app.on('browser-window-created', (_,win) => {
       fs.copyFileSync(fixture,path.join(cache,'abcdefghijk.mp3'));
       const changed = await win.webContents.executeJavaScript(`(async () => {
         const pl = state.playlists.find(p=>p.id==='demo');
-        const audio = document.querySelector('audio');
-        const oldSrc = audio.currentSrc;
-        if (!state.isPlaying || audio.paused) throw Error('Expected active playback before edit');
+        const oldSrc = el.nativeAudio.currentSrc;
+        if (!state.isPlaying || el.nativeAudio.paused) throw Error('Expected active playback before edit');
         editPlaylistSource(pl,pl.tracks[0]);
         const picker = document.getElementById('source-picker');
         picker.querySelector('input').value='https://youtu.be/abcdefghijk';
         picker.querySelector('form').requestSubmit();
         for (let i=0;i<80;i++) {
+          const audio = el.nativeAudio;
           if (state.currentTrack.id==='abcdefghijk' && !audio.paused && audio.currentSrc!==oldSrc &&
               audio.currentTime>0 && audio.currentTime<5 && !state.isLoadingTrack) break;
           await new Promise(resolve=>setTimeout(resolve,100));
         }
+        const audio = el.nativeAudio;
         return [state.currentTrack.id,state.queuePlaylistId,state.queueIndex,audio.currentSrc!==oldSrc,
                 !audio.paused && audio.currentTime>0 && audio.currentTime<5];
       })()`);
@@ -436,12 +437,12 @@ app.on('browser-window-created', (_,win) => {
           const confirmed=await startPreview();
           await wait(100);
           const starts=[];
-          main.addEventListener('play',()=>starts.push(main.currentSrc),{once:true});
+          document.addEventListener('play',event=>starts.push(event.target.currentSrc),{once:true,capture:true});
           if (state.currentTrack.id!=='abcdefghijk') throw Error('changed before confirmation');
           dialog.querySelector('[data-apply]').click();
           for(let n=0;n<60 && !starts.length;n++) await wait(100);
           if (!starts[0]?.includes('123456789')) throw Error('incorrect stream after confirming preview');
-          if(!confirmed.paused || confirmed.getAttribute('src') || main.paused) throw Error('preview did not hand off to player');
+          if(!confirmed.paused || confirmed.getAttribute('src') || el.nativeAudio.paused) throw Error('preview did not hand off to player');
           // Let the version confirmation clear before the next mini-player hit test.
           const deadline = Date.now() + 5000;
           while (document.querySelector('#toast-container .toast-row.success')) {

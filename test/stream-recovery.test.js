@@ -367,6 +367,120 @@ test('Next rechecks a changed queue and wraps past an unavailable last track', a
   assert.equal(player.state.queue.includes(removed), false);
 });
 
+test('direct selection reuses the already buffered recommendation', async () => {
+  const player = handoffPlayer(async () => ({json:async()=>({success:false})}));
+  const track = { ...newTrack, url:proxy };
+  player.state.queue.push(track);
+  player.ctx.prefetchUpcomingQueueStreams();
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await flush();
+  await player.ctx.playTrack(track, player.state.queue, 1, 'favorites-rec');
+  assert.equal(player.state.currentTrack.id, track.id);
+  assert.equal(player.ctx.el.nativeAudio, incoming);
+  assert.equal(incoming.src, proxy);
+});
+
+test('a late recommendation buffer preserves a natural crossfade', async () => {
+  const player = handoffPlayer((url, {signal}) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+  }));
+  const track = { ...newTrack, url:proxy };
+  player.state.queue.push(track);
+  player.ctx.prefetchUpcomingQueueStreams();
+  await flush();
+  let fades = 0;
+  player.ctx.startCrossfadeTailFromCurrent = () => { fades++; };
+  player.ctx.crossfadeFadeInPending = player.state._isNaturalEnding = true;
+  player.ctx.playNext();
+  player.state._isNaturalEnding = false;
+  const incoming = player.audioElements.at(-1);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await flush();
+  assert.equal(player.state.currentTrack, track);
+  assert.equal(fades, 1);
+});
+
+test('a failed foreground lookup does not discard a successful late prefetch', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const player = handoffPlayer(async () => ({json:async()=>({success:false})}));
+  const pending = Promise.withResolvers();
+  player.ctx.getStreamInflightKey = t => t.id;
+  player.ctx.streamInfoClientInflight.set(newTrack.id, {promise:pending.promise});
+  const done = player.ctx.playTrack({...newTrack});
+  t.mock.timers.tick(300);
+  await flush();
+  pending.resolve(readyStream);
+  await flush();
+  const incoming = player.audioElements.at(-1);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await done;
+  assert.equal(player.state.currentTrack.id, newTrack.id);
+  assert.deepEqual(player.errors, []);
+});
+
+test('direct recommendation clicks promote a slow prefetch and keep the selected recording', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = Promise.withResolvers();
+  const requests = [];
+  const player = handoffPlayer(async url => {
+    requests.push(new URL(url));
+    return {json: async () => readyStream};
+  });
+  const track = { ...newTrack };
+  player.ctx.getStreamInflightKey = t => t.id;
+  player.ctx.streamInfoClientInflight.set(track.id, { promise: pending.promise });
+  const done = player.ctx.playTrack(track, [track], 0, 'favorites-rec');
+  t.mock.timers.tick(300);
+  await flush();
+  assert.equal(requests[0]?.searchParams.get('foreground'), '1');
+  assert.equal(requests[0].searchParams.get('id'), track.id);
+  const incoming = player.audioElements.at(-1);
+  incoming.readyState = 3;
+  incoming.dispatchEvent(new Event('canplay'));
+  await done;
+  pending.resolve({ ...readyStream, streamUrl: proxy });
+  await flush();
+  assert.equal(player.state.currentTrack, track);
+  assert.deepEqual(player.starts.map(s => s.url), [readyStream.streamUrl]);
+});
+
+for (const outcome of ['first', 'second', 'pause', 'removed', 'direct']) {
+  test('a queue buffer becomes playable during a switch: ' + outcome, async () => {
+    const player = handoffPlayer((url, {signal}) => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+    }));
+    const first = { ...newTrack, id:'first', url:proxy+'-first' };
+    const second = { ...newTrack, id:'second', url:proxy+'-second' };
+    player.state.queue.push(first, second);
+    player.ctx.prefetchUpcomingQueueStreams();
+    await flush();
+    if (outcome === 'direct') player.ctx.playTrack(first, player.state.queue, 1, 'playlist-rec');
+    else player.ctx.playNext();
+    if (outcome === 'pause') player.ctx.pauseSmooth();
+    if (outcome === 'removed') player.state.queue.pop();
+    const incoming = player.audioElements[outcome === 'first' ? 1 : 2];
+    incoming.readyState = 3;
+    incoming.dispatchEvent(new Event('canplay'));
+    await flush();
+    const expected = outcome === 'first' ? first : outcome === 'second' ? second : player.old;
+    try {
+      assert.equal(player.state.currentTrack.id, expected.id);
+      if (expected !== player.old) {
+        assert.equal(player.ctx.el.nativeAudio, incoming);
+        assert.equal(player.starts.length, 1);
+      }
+    } finally {
+      player.ctx.cancelPendingTrackSwitch();
+      player.ctx.pruneUpcomingQueueAudio();
+    }
+  });
+}
+
 test('Next accepts a late prefetch while the foreground lookup is still pending', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const prefetch = Promise.withResolvers();

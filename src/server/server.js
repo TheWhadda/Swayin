@@ -2211,12 +2211,17 @@ async function ytMixTracks(seed, scope, refresh) {
 
 // Preserve input order, even when a slower job completes after lower-ranked ones.
 // The workers only collect values. The request owns all recommendation history writes.
-async function collectVibeResults(jobs, deadline, concurrency = jobs.length, limit = jobs.length) {
+async function collectVibeResults(jobs, deadline, concurrency = jobs.length, limit = jobs.length, canStart = null) {
   if (!jobs.length || Date.now() >= deadline) return [];
   let next = 0;
   let target = Math.min(jobs.length, limit);
   let closed = false;
   const results = [];
+  const early = canStart && Promise.withResolvers();
+  let graceElapsed = false;
+  const checkReady = () => {
+    if (graceElapsed && results.some(canStart)) early.resolve();
+  };
   async function worker() {
     while (!closed && next < target && Date.now() < deadline) {
       const index = next++;
@@ -2229,23 +2234,30 @@ async function collectVibeResults(jobs, deadline, concurrency = jobs.length, lim
       if (closed) return;
       if (value) results[index] = value;
       else if (target < jobs.length) target++; // Only fetch a replacement for a missed slot.
+      checkReady();
     }
   }
 
-  let timer;
+  let timer, grace;
   try {
+    if (early) grace = setTimeout(() => {
+      graceElapsed = true;
+      checkReady();
+    }, 850);
     await Promise.race([
+      ...(early ? [early.promise] : []),
       Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, worker)),
       new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })
     ]);
   } finally {
     closed = true;
+    clearTimeout(grace);
     clearTimeout(timer);
   }
   return results.filter(Boolean);
 }
 
-async function gatherCandidates(seeds, deadline, scope, refresh) {
+async function gatherCandidates(seeds, deadline, scope, refresh, canStart) {
   const jobs = [];
   for (const seed of seeds.slice(0, 4)) {
     const seedWeight = Number(seed?.weight) || 1;
@@ -2257,7 +2269,7 @@ async function gatherCandidates(seeds, deadline, scope, refresh) {
       async () => (await dzRadioTracks(seed?.artist)).map(t => ({ ...t, source: 'dzradio', seedWeight }))
     );
   }
-  return (await collectVibeResults(jobs, deadline)).flat();
+  return (await collectVibeResults(jobs, deadline, jobs.length, jobs.length, canStart)).flat();
 }
 
 function rankCandidates(cands, profile, heardKeys, avoid, limit = 10) {
@@ -2536,8 +2548,15 @@ async function recommendVibeTracks(historyTracks, favoriteTracks, platform = 'yo
     }
   }
 
-  const cands = await gatherCandidates(chosenSeeds, deadline, scope, extra.refresh);
-  const ranked = rankCandidates(cands, profile, heardKeys, avoid, limit);
+  // Only an interactive start can use a short batch. Keep the normal deadline
+  // when no playable IDs survive the same history and exclusion checks.
+  const canStart = extra.fastStart ? tracks => tracks.some(score) : null;
+  const cands = await gatherCandidates(chosenSeeds, deadline, scope, extra.refresh, canStart);
+  let ranked = rankCandidates(cands, profile, heardKeys, avoid, limit);
+  if (canStart) {
+    const ready = ranked.filter(score);
+    if (ready.length) ranked = ready;
+  }
   let started = 0;
   const resolved = await collectVibeResults(ranked.map(c => async () => {
     started++;
@@ -2555,7 +2574,7 @@ async function recommendVibeTracks(historyTracks, favoriteTracks, platform = 'yo
       if (ready && !finalTracks.some(track => track.id === ready.id)) finalTracks.push(ready);
     }
   }
-  if (finalTracks.length < limit && Date.now() < deadline) {
+  if ((!extra.fastStart || !finalTracks.length) && finalTracks.length < limit && Date.now() < deadline) {
     const queries = buildDiscoveryQueries(profile, chosenSeeds);
     if (queries.length > 0) {
       const allowedArtists = new Set([
@@ -4191,6 +4210,7 @@ async function handleVibeRecommendations(req, res, payload) {
   const clientProfile = payload?.clientProfile || null;
   const extra = {
     seeds: payload?.seeds,
+    fastStart: payload?.fastStart === true && payload?.scope === 'wave',
     avoid: payload?.avoid,
     scope: typeof payload?.scope === 'string' && /^(?:wave|home|favorites|playlist:.+|daily:\d+)$/.test(payload.scope)
       ? payload.scope : 'wave',
@@ -6149,6 +6169,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
   const minFreshMs = parsedUrl.query.prefetch === '1' && parsedUrl.query.nearEnd === '1' ? 15000 : 0;
   const blockedIds = String(parsedUrl.query?.blocked || '').split(',').map(s => s.trim()).filter(Boolean);
   const forShare = Boolean(parsedUrl.query && parsedUrl.query.forShare === '1');
+  const foreground = parsedUrl.query.foreground === '1' && !forShare;
   const forceYtDlp = Boolean(parsedUrl.query && parsedUrl.query.forceYtDlp === '1');
   const quality = (parsedUrl.query && parsedUrl.query.quality) || 'medium';
   const queryQ = (parsedUrl.query && parsedUrl.query.q) ? String(parsedUrl.query.q).trim() : '';
@@ -6280,8 +6301,8 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       : existingInflight?.promise;
     if (inflightProm) {
       if (existingInflight && typeof existingInflight.addWaiter === 'function') existingInflight.addWaiter();
-      const waitLimit = parsedUrl.query.foreground === '1' ? 1000 : 15000;
-      const waitMs = Math.max(1000, Math.min(waitLimit, deadlineAt - Date.now()));
+      const waitLimit = foreground ? 300 : 15000;
+      const waitMs = Math.max(0, Math.min(waitLimit, deadlineAt - Date.now()));
       let waitTimer = null;
       const inflightUrl = await Promise.race([
         inflightProm.catch(() => null),
@@ -6479,7 +6500,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
       // let either lookup supply the stream for playback or preview.
       let timer;
       const delay = new Promise(resolve => {
-        timer = setTimeout(resolve, 1200);
+        timer = setTimeout(resolve, foreground ? 300 : 1200);
       });
       const first = await Promise.race([native, delay]);
       clearTimeout(timer);
@@ -6501,7 +6522,7 @@ async function handleStreamInfo(req, res, trackUrl, trackId, platform = 'youtube
     const resolvePreferredYtStream = async (id, sourceMeta) => {
       // Automatic matches have other sources to try inside the same request.
       if (manualYouTube || queries.length === 0) return resolveYtCandidateStream(id);
-      const budget = Math.min(6000, Math.floor((deadlineAt - Date.now()) / 2));
+      const budget = Math.min(foreground ? 2000 : 6000, Math.floor((deadlineAt - Date.now()) / 2));
       if (budget <= 0) return null;
       const attempt = { expired: false };
       const lookup = resolveYtCandidateStream(id, attempt);

@@ -4046,20 +4046,17 @@ window.ensureUiPackStyles = ensureUiPackStyles;
         const artistEl = row.querySelector('.track-row-artist');
         if (artistEl) renderClickableArtists(artistEl, track.artist, track);
 
-        let prefetchTimer = null;
-        row.addEventListener('mouseenter', () => {
-          if (track.url && track.platform !== 'local') {
+        if (context === 'favorites-rec' || context === 'playlist-rec') {
+          prepareRecommendationOnIntent(row, track);
+        } else if (track.url && track.platform !== 'local') {
+          let prefetchTimer;
+          row.addEventListener('mouseenter', () => {
             prefetchTimer = setTimeout(() => {
               fetch(`http://127.0.0.1:${state.serverPort}/api/prefetch?url=${encodeURIComponent(track.url)}&id=${encodeURIComponent(track.id)}&platform=${track.platform || state.platform}`).catch(() => {});
             }, 120);
-          }
-        });
-        row.addEventListener('mouseleave', () => {
-          if (prefetchTimer) {
-            clearTimeout(prefetchTimer);
-            prefetchTimer = null;
-          }
-        });
+          });
+          row.addEventListener('mouseleave', () => clearTimeout(prefetchTimer));
+        }
 
         row.addEventListener('click', (e) => {
           if (e.target.closest('.track-row-actions') || e.target.closest('.artist-link-part')) return;
@@ -10312,6 +10309,7 @@ function bindCoverHoldZoom(wrapEl) {
   function buildHomeCard(track, mode, idx) {
     const card = document.createElement('div');
     card.className = 'my-wave-track-card';
+    if (mode === 'wave') prepareRecommendationOnIntent(card, track);
     if (typeof idx === 'number') card.dataset.index = String(idx);
     const candidates = (typeof coverCandidates === 'function'
       ? coverCandidates(track)
